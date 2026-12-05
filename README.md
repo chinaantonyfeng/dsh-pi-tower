@@ -23,12 +23,22 @@
 ## 安装
 
 1. 先装好 DeepSeek Harness，并确认能正常对话（本项目在 **0.2.2-rc.5** 上验证）。
-2. 把本仓库下载或克隆到本机任意目录，例如 `D:\dsh-pi-tower`。
-3. 在 DSH 里装上它：**插件（Plugins）→ 添加插件（Add plugin）**，选这个目录；
-   也可以直接对 DSH 说「用 `plugin_manager` 的 `install_bundle` 安装 `<目录绝对路径>`」。
-4. 重启 DSH（或在插件页把派塔台关一次再开），然后对 DSH 说：
+2. 装上它，二选一：
+   - **对 DSH 说一句话就行，不用先下载**：「用 `plugin_manager` 的 `install_bundle` 安装
+     `git+https://github.com/chinaantonyfeng/dsh-pi-tower.git#<main 的完整 40 位提交号>`」。
+     提交号让 DSH 自己取：`GET https://api.github.com/repos/chinaantonyfeng/dsh-pi-tower/commits/main` 里的 `sha`
+     （或 `git ls-remote https://github.com/chinaantonyfeng/dsh-pi-tower main`）。
+     仓库根目录就是插件包，不需要 `path:`；DSH 装插件时会先问用户同意。
+   - **手动**：把本仓库下载或克隆到本机任意目录（例如 `D:\dsh-pi-tower`），
+     在 DSH 里 **插件（Plugins）→ 添加插件（Add plugin）** 选这个目录。
+3. 重启 DSH（或在插件页把派塔台关一次再开），然后对 DSH 说：
    「照 pi-tower 技能帮我把七家装好并配好模型」。
    你只需要提供一个 API key，并同意它代你跑安装命令。
+
+> **给 DSH agent**：安装后如果提示有依赖的构建脚本待允许（`node-pty`），把脚本名给用户看、得到同意后再重试
+> （插件页「允许这些脚本并重试」，或 `install_bundle` 的 `approvedBuilds`）。
+> 装完请读 `skills/pi-tower/SKILL.md` 并照它装七家 CLI、配模型：每一步先把命令给用户看并得到同意，密钥不要回显。
+> 以后要更新，就换成 main 的新提交号再装一次（只有钉完整提交号的 Git 来源才能更新）。
 
 ## 依赖
 
