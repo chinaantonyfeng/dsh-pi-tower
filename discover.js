@@ -1,5 +1,5 @@
 /**
- * 派塔台的「自发现」：新用户装完插件，六家 CLI 的路径不该是别人机器上的值。
+ * 派塔台的「自发现」：新用户装完插件，各家 CLI 的路径不该是别人机器上的值。
  *
  * 面板原先把路径写死成开发机的安装位置，别人装完插件六格全红。现在：
  *   ① 配置里写的路径存在 ⇒ 原样使用（不改变任何已有行为）；
@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-/** 六个 agent：可执行文件名、配置键、安装命令。 */
+/** 七个 agent：可执行文件名、配置键、安装命令。 */
 export const AGENTS = [
   { cli: 'claude', label: 'Claude Code', bin: 'claude', pathKey: 'claudePath', cwdKey: 'claudeCwd', install: 'npm i -g @anthropic-ai/claude-code' },
   { cli: 'codex', label: 'Codex', bin: 'codex', pathKey: 'codexPath', cwdKey: 'codexCwd', install: 'npm i -g @openai/codex' },
@@ -22,6 +22,19 @@ export const AGENTS = [
   { cli: 'pi', label: 'Pi', bin: 'pi', pathKey: 'piPath', cwdKey: 'piCwd', install: 'npm i -g --ignore-scripts @earendil-works/pi-coding-agent' },
   { cli: 'openclaw', label: 'OpenClaw', bin: 'openclaw', pathKey: 'openclawEntry', cwdKey: 'openclawCwd', install: 'npm i -g openclaw@latest' },
   { cli: 'opencode', label: 'OpenCode', bin: 'opencode', pathKey: 'opencodePath', cwdKey: 'opencodeCwd', install: 'npm i -g --allow-scripts=opencode-ai opencode-ai@latest' },
+  // MiniMax Code CLI：入口是包里的 cli.js（bin = { mcode: "./cli.js" }），所以装的
+  // 是 npm 的 .cmd shim，面板按同一套 resolveShim() 解析出入口再用 node 起。
+  // `node` 是它 package.json 的 engines.node：版本不对它起不来，体检里要说明。
+  {
+    cli: 'mcode',
+    label: 'MiniMax Code',
+    bin: 'mcode',
+    pathKey: 'mcodePath',
+    cwdKey: 'mcodeCwd',
+    npm: '@minimax-ai/code',
+    node: '>=22.19 <23 || >=24 <27',
+    install: 'npm i -g @minimax-ai/code@latest --registry=https://registry.npmjs.org/ --ignore-scripts=false --include=optional --allow-scripts=@minimax-ai/code,better-sqlite3',
+  },
 ]
 
 /** Windows 上能直接 spawn 的扩展名顺序：.exe 优先，shim 靠 resolveShim 转换。 */
@@ -119,7 +132,7 @@ export function effectiveCwd(config, cli) {
 }
 
 /**
- * 探测六家：配置值是否可用、能不能自动找到、实际会跑哪个文件。
+ * 探测各家：配置值是否可用、能不能自动找到、实际会跑哪个文件。
  * @param config 面板当前配置（未改写）
  * @param options.raw 用户自己写在配置里的值（没写就是空），用来区分「用户配的」与「默认值」
  * @returns {{ dirs: string[], agents: Array<object> }}

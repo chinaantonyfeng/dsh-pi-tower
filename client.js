@@ -48,7 +48,12 @@ window.__ModuleLoader__.load({
       }))));
     }
 
-    function Icon({ cli }) {
+    /**
+     * Line-art stand-ins. They are only a safety net now: the sidebar shows each
+     * agent's real logo (see Icon below), and these appear only when that file
+     * cannot be loaded — a missing icon file must never leave a broken image.
+     */
+    function DrawnMark({ cli }) {
       if (cli === 'hermes') {
         // Hermes: a small winged mark, drawn as line art like the other two.
         return h('svg', {
@@ -88,7 +93,38 @@ window.__ModuleLoader__.load({
         h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
           h('path', { d: 'M7 6c3 1 4.5 3 5 5M17 6c-3 1-4.5 3-5 5M12 11v7M8.5 18h7' })));
       }
+      if (cli === 'mcode') {
+        // No drawn stand-in for MiniMax Code: a neutral letter mark, so a failed
+        // load can never show another vendor's logo in its place.
+        return h('svg', {
+          viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true,
+          style: { display: 'block', pointerEvents: 'none' },
+        },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('rect', { x: 3.5, y: 3.5, width: 17, height: 17, rx: 5 }),
+          h('path', { d: 'M8 16V8l4 5 4-5v8' })));
+      }
       return cli === 'claude' ? h(ClaudeMark) : h(CodexMark);
+    }
+
+    /**
+     * Sidebar icon: the agent's own logo, the same file the panel header and the
+     * "谁在飞" float already show, so the outside of the panel and the inside
+     * always agree. Served by the host icon route from icons/<cli>.png.
+     */
+    function Icon({ cli }) {
+      const [failed, setFailed] = React.useState(false);
+      if (failed) return h(DrawnMark, { cli });
+      return h('img', {
+        src: `/dsh-ai-panel/icon?cli=${cli}`,
+        alt: '',
+        width: 16,
+        height: 16,
+        'aria-hidden': true,
+        draggable: false,
+        onError: () => setFailed(true),
+        style: { display: 'block', width: 16, height: 16, pointerEvents: 'none', objectFit: 'contain' },
+      });
     }
 
     const label = (cli) => (cli === 'claude' ? 'Claude Code'
@@ -96,7 +132,8 @@ window.__ModuleLoader__.load({
         : cli === 'pi' ? 'Pi'
           : cli === 'openclaw' ? 'OpenClaw'
             : cli === 'opencode' ? 'OpenCode'
-              : 'Codex');
+              : cli === 'mcode' ? 'MiniMax Code'
+                : 'Codex');
 
     /* ── 入门向导（D7）：让第一次打开的人不用先学概念就能用起来 ──────────────
        全部是「点一下就有东西」的东西：一句话说明它擅长什么、三个点一下就填进
@@ -150,6 +187,14 @@ window.__ModuleLoader__.load({
           '先告诉我你打算怎么做，我确认了再动手',
           '把这件事拆成三步，只做第一步',
           '用最省事的方式完成这件事',
+        ],
+      },
+      mcode: {
+        good: 'MiniMax 自家的编程 agent；默认用它的默认模型，会话可以接着聊',
+        examples: [
+          '读一下当前项目，用三句话告诉我它是干什么的',
+          '这个报错先帮我找原因，别改文件',
+          '把这个函数改成异步的，行为保持不变',
         ],
       },
     };
@@ -1240,6 +1285,7 @@ function turnActionIcon(name) {
   pi: createConversationStore('pi'),
   openclaw: createConversationStore('openclaw'),
   opencode: createConversationStore('opencode'),
+  mcode: createConversationStore('mcode'),
 };
 
     /**
@@ -1267,6 +1313,15 @@ function turnActionIcon(name) {
 .ap-hud-time{opacity:.62;font-variant-numeric:tabular-nums}
 @keyframes ap-spin{to{transform:rotate(360deg)}}
 @keyframes ap-pulse{0%,100%{opacity:.28}50%{opacity:.85}}
+/* 产物灯箱：挂在 document.body 上（面板之外），所以样式必须在这里 */
+.ap-art-lb{position:fixed;inset:0;z-index:2147483600;display:flex;flex-direction:column;background:rgba(0,0,0,.84)}
+.ap-art-lb-bar{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 12px;color:#e2e8f0;font-size:12px;background:rgba(0,0,0,.55)}
+.ap-art-lb-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-art-lb-btn{flex:0 0 auto;border:1px solid rgba(255,255,255,.3);border-radius:7px;background:none;color:#e2e8f0;font:inherit;font-size:12px;line-height:1;padding:6px 9px;cursor:pointer;text-decoration:none}
+.ap-art-lb-btn:hover{background:rgba(255,255,255,.16)}
+.ap-art-lb-zoom{flex:0 0 auto;min-width:46px;text-align:center;font-variant-numeric:tabular-nums;opacity:.8}
+.ap-art-lb-scroll{flex:1 1 auto;min-height:0;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:12px;box-sizing:border-box}
+.ap-art-lb-img{display:block;height:auto;cursor:zoom-out;background:rgba(255,255,255,.04)}
 `;
 
     /**
@@ -1284,8 +1339,28 @@ function turnActionIcon(name) {
       if (tag.textContent !== GLOBAL_CSS) tag.textContent = GLOBAL_CSS
     }
 
+    /** 交付产物卡片的样式（跟着面板一起挂载 / 卸载）。 */
+    const ARTIFACT_CSS = `
+.ap-art-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 2px;min-width:0}
+.ap-art{border:1px solid var(--dsw-border,rgba(127,127,127,.24));border-radius:10px;background:rgba(127,127,127,.05);overflow:hidden;min-width:0}
+.ap-art-body{display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.18);max-height:360px;overflow:auto}
+.ap-art-img{display:block;max-width:100%;max-height:340px;object-fit:contain;cursor:zoom-in}
+.ap-art-video{display:block;max-width:100%;max-height:340px;background:#000}
+.ap-art-audio{display:block;width:100%;padding:8px;box-sizing:border-box}
+.ap-art-frame{display:block;width:100%;height:420px;border:none;background:#fff}
+.ap-art-pre{margin:0;padding:10px 12px;max-height:300px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.6;white-space:pre-wrap;word-break:break-all;width:100%;box-sizing:border-box}
+.ap-art-more{display:block;width:100%;padding:5px;border:none;border-top:1px solid var(--dsw-border,rgba(127,127,127,.2));background:none;color:var(--ap-tint);font:inherit;font-size:11.5px;cursor:pointer}
+.ap-art-bar{display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:11.5px;min-width:0}
+.ap-art-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-art-size{flex:0 0 auto;color:var(--dsw-text-muted,#64748b);font-variant-numeric:tabular-nums}
+.ap-art-btn{flex:0 0 auto;border:1px solid var(--dsw-border,rgba(127,127,127,.28));border-radius:7px;background:none;color:var(--dsw-text-secondary,#94a3b8);font:inherit;font-size:11.5px;line-height:1;padding:5px 8px;cursor:pointer;text-decoration:none}
+.ap-art-btn:hover{background:rgba(127,127,127,.14);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-art-err{flex:0 0 auto;color:#fca5a5}
+.ap-art-drawer-head{padding:4px 0 8px;font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
+`;
+
     /** Panel styling. Rendered as a <style> element, so it leaves with the panel. */
-    const PANEL_CSS = `
+    const PANEL_CSS = ARTIFACT_CSS + `
 .ap-panel{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%;overflow:hidden;font-size:13px;color:var(--dsw-text-primary,#e2e8f0)}
 .ap-head{display:flex;align-items:center;gap:10px;padding:12px 18px;flex:0 0 auto;border-bottom:1px solid var(--dsw-border,rgba(127,127,127,.22))}
 .ap-icon{width:22px;height:22px;border-radius:6px;object-fit:contain;flex:0 0 auto}
@@ -1363,7 +1438,7 @@ function turnActionIcon(name) {
 .ap-err-raw{margin-top:5px}
 .ap-err-raw summary{cursor:pointer;font-size:11px;opacity:.8}
 .ap-err-raw pre{margin:4px 0 0;max-height:160px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:11px;line-height:1.55;opacity:.9}
-/* 总览首页：六家各一张卡。上下各一个弹性占位，内容不足时把整块推到中间，
+/* 总览首页：每家各一张卡。上下各一个弹性占位，内容不足时把整块推到中间，
    内容超高时占位塌成 0（不会像 justify-content:center 那样把顶部裁掉）。 */
 .ap-home{flex:1 1 0;min-width:0;overflow:auto;padding:28px 28px 34px;display:flex;flex-direction:column;gap:18px}
 .ap-home::before,.ap-home::after{content:'';flex:1 1 0;min-height:0}
@@ -1603,6 +1678,301 @@ function turnActionIcon(name) {
       || (thread.messages.find((message) => message.role === 'user') || {}).text?.slice(0, 60)
       || '未命名';
 
+    /* ── 交付产物：agent 交回来的文件直接在面板里看 ────────────────────────────
+       图片点一下放大、视频直接播、网页 / PDF 内嵌、文本内联，其它给下载。
+       只读：文件由宿主的 /dsh-ai-panel/file 提供（限定工作目录 + 白名单类型），
+       面板自己一个字节都不写。类型表与抽路径规则和 artifacts.js 保持一致
+       （浏览器端不能 import 它，所以这里有一份同样的规则）。 */
+
+    const ARTIFACT_KINDS = (() => {
+      const groups = {
+        image: 'png jpg jpeg gif webp bmp avif svg ico',
+        video: 'mp4 webm mov m4v mkv',
+        audio: 'mp3 wav m4a ogg flac',
+        pdf: 'pdf',
+        html: 'html htm',
+        text: 'txt md markdown csv log json jsonc yaml yml xml toml ini',
+        code: 'js ts tsx jsx py go rs java c cpp h hpp cs rb php sh ps1 bat sql',
+        office: 'docx xlsx pptx doc xls ppt odt ods odp',
+        archive: 'zip 7z rar tar gz tgz bz2',
+      };
+      const table = Object.create(null);
+      for (const [kind, list] of Object.entries(groups)) {
+        for (const ext of list.split(' ')) table[ext] = kind;
+      }
+      return table;
+    })();
+
+    const artifactKind = (filePath) => {
+      const name = String(filePath || '').split(/[\\/]/).pop() || '';
+      const dot = name.lastIndexOf('.');
+      return dot > 0 ? ARTIFACT_KINDS[name.slice(dot + 1).toLowerCase()] || null : null;
+    };
+    const artifactName = (filePath) => String(filePath || '').split(/[\\/]/).pop() || String(filePath || '');
+    const artifactUrl = (filePath, download) => `/dsh-ai-panel/file?path=${encodeURIComponent(filePath)}${download ? '&dl=1' : ''}`;
+    const artifactSize = (bytes) => {
+      const count = Number(bytes) || 0;
+      if (count < 1024) return `${count} B`;
+      if (count < 1024 * 1024) return `${(count / 1024).toFixed(1)} KB`;
+      if (count < 1024 * 1024 * 1024) return `${(count / 1024 / 1024).toFixed(1)} MB`;
+      return `${(count / 1024 / 1024 / 1024).toFixed(2)} GB`;
+    };
+
+    /** 抽路径时遇到就截断的字符（引号、尖括号、竖线、通配符、括号尾巴、中文标点…）。 */
+    const ARTIFACT_STOP = new Set([
+      '\n', '\r', '\t', '\0',
+      '"', "'", '`',
+      '<', '>', '|', '*', '?',
+      ')', ',', ';', ']', '}',
+      '。', '，', '、', '；', '：', '！', '？',
+      '（', '）', '【', '】', '《', '》', '「', '」', '『', '』',
+      '“', '”', '‘', '’', '…', '·', '—', '～', '\u3000',
+    ]);
+    /** 先把 URL 整段涂掉：https://… / file://… 里的斜杠不是路径。 */
+    const ARTIFACT_URL_RE = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>`|)\]}\\,;*?。，、；：！？（）【】《》「」『』“”‘’…·—～]+/g;
+    /** 锚点前面若是这些字符，它就不是一条独立的绝对路径（URL / 已有路径内部 / 相对写法）。 */
+    const ARTIFACT_PREV_BLOCKS = /[A-Za-z0-9:/\\.~%]/;
+
+    const artifactIsAnchor = (text, index) => {
+      const head = text[index];
+      const prev = index > 0 ? text[index - 1] : '';
+      const blocked = ARTIFACT_PREV_BLOCKS.test(prev);
+      if ((head >= 'A' && head <= 'Z') || (head >= 'a' && head <= 'z')) {
+        const next = text[index + 2];
+        return text[index + 1] === ':' && (next === '/' || next === '\\') && !blocked;
+      }
+      if (head === '\\') {
+        return text[index + 1] === '\\' && !blocked && /^[^\\/\s]+\\[^\\/\s]+/.test(text.slice(index + 2));
+      }
+      return head === '/' && !blocked;
+    };
+
+    /** 把「从锚点扫到停止符」的粗候选收成一条像样的路径（路径里允许空格，后面常跟着人话）。 */
+    const artifactCandidate = (raw) => {
+      let out = String(raw).replace(/^[\s"'`(<[{]+/, '').replace(/[\s"'`)>\]}.,;:!?]+$/, '');
+      out = out.replace(/[\\/]+$/, '');
+      if (!out) return '';
+      if (artifactKind(out)) return out;
+      const tokens = out.split(' ');
+      for (let count = tokens.length - 1; count >= 1; count -= 1) {
+        const prefix = tokens.slice(0, count).join(' ').replace(/[\s"'`)>\]}.,;:!?]+$/, '');
+        if (prefix && artifactKind(prefix)) return prefix;
+      }
+      return '';
+    };
+
+    /** 纯函数：从一段文字里抽出「绝对路径 + 白名单扩展名」的产物路径，去重、保序。 */
+    const collectArtifactPaths = (text) => {
+      if (typeof text !== 'string' || !text) return [];
+      try {
+        const masked = text.replace(ARTIFACT_URL_RE, (match) => ' '.repeat(match.length));
+        const out = [];
+        const seen = new Set();
+        let index = 0;
+        while (index < masked.length) {
+          if (!artifactIsAnchor(masked, index)) { index += 1; continue; }
+          let end = index + 1;
+          while (end < masked.length && !ARTIFACT_STOP.has(masked[end]) && !artifactIsAnchor(masked, end)) end += 1;
+          const candidate = artifactCandidate(masked.slice(index, end));
+          if (candidate && !seen.has(candidate)) { seen.add(candidate); out.push(candidate); }
+          index = end > index ? end : index + 1;
+        }
+        return out;
+      } catch { return []; }
+    };
+
+    /** 灯箱挂在 document.body 上（面板之外），宿主没给 react-dom 时退回面板内渲染。 */
+    let ReactDOM = null;
+    try { ReactDOM = require('react-dom') } catch { ReactDOM = null }
+    const toBody = (node) => {
+      try {
+        if (ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined') {
+          return ReactDOM.createPortal(node, document.body);
+        }
+      } catch { /* 退回面板内渲染 */ }
+      return node;
+    };
+
+    /** HEAD 探一下：面板读得到的才出卡片（不在工作目录 / 不是白名单类型 ⇒ 静默不显示）。 */
+    function useArtifactProbe(filePath) {
+      const [probe, setProbe] = React.useState({ ok: null, size: 0 });
+      React.useEffect(() => {
+        let alive = true;
+        setProbe({ ok: null, size: 0 });
+        fetch(artifactUrl(filePath), { method: 'HEAD' })
+          .then((response) => {
+            if (!alive) return;
+            setProbe(response.ok
+              ? { ok: true, size: Number(response.headers.get('content-length') || 0) }
+              : { ok: false, size: 0 });
+          })
+          .catch(() => { if (alive) setProbe({ ok: false, size: 0 }); });
+        return () => { alive = false; };
+      }, [filePath]);
+      return probe;
+    }
+
+    function ArtifactCard({ path: filePath, onZoom, textPreview }) {
+      const probe = useArtifactProbe(filePath);
+      const kind = artifactKind(filePath);
+      const name = artifactName(filePath);
+      const [text, setText] = React.useState(null);
+      const [expanded, setExpanded] = React.useState(false);
+      const [error, setError] = React.useState('');
+      const wantsText = (kind === 'text' || kind === 'code') && Boolean(textPreview);
+      React.useEffect(() => {
+        if (probe.ok !== true || !wantsText) return undefined;
+        let alive = true;
+        setText(null);
+        fetch(artifactUrl(filePath))
+          .then((response) => (response.ok ? response.text() : Promise.reject(new Error(`HTTP ${response.status}`))))
+          .then((body) => { if (alive) setText(String(body).slice(0, 200000)); })
+          .catch(() => { if (alive) setText(''); });
+        return () => { alive = false; };
+      }, [filePath, probe.ok, wantsText]);
+      if (probe.ok !== true || !kind) return null;
+      const openWithSystem = () => {
+        setError('');
+        fetch('/dsh-ai-panel/open', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ path: filePath }),
+        })
+          .then((response) => response.json().catch(() => ({}))
+            .then((data) => (response.ok ? data : Promise.reject(new Error(data.error || `HTTP ${response.status}`)))))
+          .then(() => setError(''))
+          .catch((reason) => setError(String(reason.message || reason)));
+      };
+      let body = null;
+      if (kind === 'image') {
+        body = h('img', {
+          className: 'ap-art-img', src: artifactUrl(filePath), alt: name, loading: 'lazy',
+          title: '点击放大', onClick: () => onZoom && onZoom(filePath),
+        });
+      } else if (kind === 'video') {
+        body = h('video', { className: 'ap-art-video', src: artifactUrl(filePath), controls: true, preload: 'metadata' });
+      } else if (kind === 'audio') {
+        body = h('audio', { className: 'ap-art-audio', src: artifactUrl(filePath), controls: true, preload: 'metadata' });
+      } else if (kind === 'pdf') {
+        body = h('iframe', { className: 'ap-art-frame', src: artifactUrl(filePath), title: name });
+      } else if (kind === 'html') {
+        // sandbox=""：页面落在不透明源里，读不到面板的存储，也调不动面板接口。
+        body = h('iframe', { className: 'ap-art-frame', src: artifactUrl(filePath), title: name, sandbox: '' });
+      } else if (wantsText) {
+        body = h(React.Fragment, null,
+          h('pre', { className: 'ap-art-pre' }, text === null ? '读取中…' : (expanded ? text : text.slice(0, 4000))),
+          text && text.length > 4000
+            ? h('button', { className: 'ap-art-more', onClick: () => setExpanded((value) => !value) },
+              expanded ? '收起' : `展开全部（${artifactSize(text.length)} 文本）`)
+            : null);
+      }
+      return h('div', { className: 'ap-art' },
+        body ? h('div', { className: 'ap-art-body' }, body) : null,
+        h('div', { className: 'ap-art-bar' },
+          h('span', { className: 'ap-art-name', title: filePath }, name),
+          h('span', { className: 'ap-art-size' }, artifactSize(probe.size)),
+          kind === 'image' && onZoom
+            ? h('button', { className: 'ap-art-btn', onClick: () => onZoom(filePath), title: '放大查看' }, '放大')
+            : null,
+          h('a', { className: 'ap-art-btn', href: artifactUrl(filePath, true), download: name, title: '下载到本机' }, '下载'),
+          h('button', {
+            className: 'ap-art-btn', onClick: openWithSystem,
+            title: '用系统默认程序打开（代码文件只打开它所在的文件夹，不会执行）',
+          }, '打开'),
+          error ? h('span', { className: 'ap-art-err', title: error }, '打不开') : null));
+    }
+
+    /** 全屏看图：缩放、下载、新窗口；点背景或按 Esc 关闭。 */
+    function ArtifactLightbox({ path: filePath, onClose }) {
+      const [zoom, setZoom] = React.useState(1);
+      React.useEffect(() => {
+        const onKey = (event) => { if (event.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [onClose]);
+      const name = artifactName(filePath);
+      return toBody(h('div', {
+        className: 'ap-art-lb', role: 'dialog', 'aria-modal': 'true', onClick: onClose,
+      },
+      h('div', { className: 'ap-art-lb-bar', onClick: (event) => event.stopPropagation() },
+        h('span', { className: 'ap-art-lb-name', title: filePath }, name),
+        h('button', { className: 'ap-art-lb-btn', onClick: () => setZoom((value) => Math.max(0.25, value / 1.5)) }, '缩小'),
+        h('span', { className: 'ap-art-lb-zoom' }, `${Math.round(zoom * 100)}%`),
+        h('button', { className: 'ap-art-lb-btn', onClick: () => setZoom((value) => Math.min(8, value * 1.5)) }, '放大'),
+        h('button', { className: 'ap-art-lb-btn', onClick: () => setZoom(1) }, '原始'),
+        h('a', { className: 'ap-art-lb-btn', href: artifactUrl(filePath, true), download: name }, '下载'),
+        h('a', {
+          className: 'ap-art-lb-btn', href: artifactUrl(filePath), target: '_blank', rel: 'noopener noreferrer',
+        }, '新窗口'),
+        h('button', { className: 'ap-art-lb-btn', onClick: onClose }, '关闭')),
+      h('div', { className: 'ap-art-lb-scroll', onClick: (event) => event.stopPropagation() },
+        h('img', {
+          className: 'ap-art-lb-img', src: artifactUrl(filePath), alt: name,
+          style: zoom > 1 ? { width: `${zoom * 100}%`, maxWidth: 'none' } : { width: 'auto', maxWidth: '100%' },
+          onClick: () => setZoom((value) => (value > 1 ? 1 : 2)),
+        }))));
+    }
+
+    /** 一条回答里提到的产物：媒体直接内嵌，其它给一行（下载 / 打开）。 */
+    function ArtifactList({ text }) {
+      const paths = React.useMemo(() => collectArtifactPaths(text).slice(0, 12), [text]);
+      const [zoom, setZoom] = React.useState('');
+      if (!paths.length) return null;
+      return h(React.Fragment, null,
+        h('div', { className: 'ap-art-list' },
+          paths.map((filePath) => h(ArtifactCard, { key: filePath, path: filePath, onZoom: setZoom }))),
+        zoom ? h(ArtifactLightbox, { path: zoom, onClose: () => setZoom('') }) : null);
+    }
+
+    /** 产物清单：这次对话里提到的 + 工作目录里最近改过的（宿主只读扫描，按时间倒序）。 */
+    function ArtifactDrawer({ cli, messages }) {
+      const [state, setState] = React.useState({ loading: true, items: [], error: '' });
+      const [zoom, setZoom] = React.useState('');
+      const mentioned = React.useMemo(() => {
+        const out = [];
+        const seen = new Set();
+        for (const message of messages || []) {
+          if (message.role !== 'assistant') continue;
+          for (const filePath of collectArtifactPaths(message.text || '')) {
+            if (!seen.has(filePath)) { seen.add(filePath); out.push(filePath); }
+          }
+        }
+        return out.slice(0, 40);
+      }, [messages]);
+      React.useEffect(() => {
+        let alive = true;
+        const fail = (reason) => { if (alive) setState({ loading: false, items: [], error: String(reason.message || reason) }); };
+        const load = (root) => fetch(`/dsh-ai-panel/artifacts?root=${encodeURIComponent(root)}&limit=100`)
+          .then((response) => response.json().catch(() => ({}))
+            .then((data) => (response.ok ? data : Promise.reject(new Error(data.error || `HTTP ${response.status}`)))))
+          .then((data) => { if (alive) setState({ loading: false, items: data.items || [], error: '' }); })
+          .catch(fail);
+        fetch('/dsh-ai-panel/health')
+          .then((response) => response.json())
+          .then((data) => {
+            const cwd = (data.agents || []).find((agent) => agent.cli === cli)?.cwd || '';
+            return cwd ? load(cwd) : Promise.reject(new Error('这一家还没有工作目录'));
+          })
+          .catch(fail);
+        return () => { alive = false; };
+      }, [cli]);
+      const recent = state.items.filter((item) => !mentioned.includes(item.path)).slice(0, 40);
+      return h('div', null,
+        h('div', { className: 'ap-art-drawer-head' }, `这次对话提到的文件（${mentioned.length}）`),
+        mentioned.length
+          ? h('div', { className: 'ap-art-list' },
+            mentioned.map((filePath) => h(ArtifactCard, { key: filePath, path: filePath, onZoom: setZoom, textPreview: true })))
+          : h('div', { className: 'ap-art-drawer-head' }, '对话里还没有提到文件路径'),
+        h('div', { className: 'ap-art-drawer-head' },
+          state.loading ? '正在扫描工作目录…' : `工作目录里最近的产物（${recent.length}）`),
+        state.error ? h('div', { className: 'ap-art-drawer-head' }, `读不到：${state.error}`) : null,
+        recent.length
+          ? h('div', { className: 'ap-art-list' },
+            recent.map((item) => h(ArtifactCard, { key: item.path, path: item.path, onZoom: setZoom, textPreview: true })))
+          : null,
+        zoom ? h(ArtifactLightbox, { path: zoom, onClose: () => setZoom('') }) : null);
+    }
+
     function Panel({ cli }) {
       const store = STORES[cli];
       const state = React.useSyncExternalStore(store.subscribe, store.get, store.get);
@@ -1622,6 +1992,8 @@ function turnActionIcon(name) {
       // missing binary, wrong path, or a workdir that no longer exists.
       const [showHealth, setShowHealth] = React.useState(false);
       const [health, setHealth] = React.useState(null);
+      // 产物：这次对话交回来的文件 + 工作目录里最近改过的文件，点开就能看
+      const [showArts, setShowArts] = React.useState(false);
       // L2：定时任务与「主动汇报」收件箱
       const [bots, setBots] = React.useState({ jobs: [], inbox: [] });
       // L3：角色与记忆
@@ -1723,7 +2095,7 @@ function turnActionIcon(name) {
         if (agents.some((agent) => !agent.exists || agent.bot?.lastError)) return ' bad';
         return '';
       })();
-      // 总览首页：第一次进来先看「六家各擅长什么、现在能不能用」，点卡片才进对话。
+      // 总览首页：第一次进来先看「各家各擅长什么、现在能不能用」，点卡片才进对话。
       const HOME_KEY = 'dsh-ai-panel:home-seen';
       const [showHome, setShowHome] = React.useState(() => {
         try { return localStorage.getItem(HOME_KEY) !== '1' } catch { return false }
@@ -1840,7 +2212,15 @@ function turnActionIcon(name) {
           .then((res) => res.json())
           .then((data) => {
             if (!alive || !data.ok) return;
-            setModels({ current: data.current ?? null, options: data.options ?? [], source: data.source ?? '' });
+            // An old host does not know a newer agent and answers as if it were
+            // claude (models, icon, history). Listing another CLI's models here
+            // would be a lie, so the box says so instead.
+            setModels({
+              current: data.current ?? null,
+              options: data.options ?? [],
+              source: data.source ?? '',
+              stale: Boolean(data.cli) && data.cli !== cli,
+            });
           })
           .catch(() => { /* the box still accepts a manual name */ });
         return () => { alive = false; };
@@ -2311,7 +2691,11 @@ function turnActionIcon(name) {
             : cli === 'opencode'
               // opencode calls it a "variant": provider-specific reasoning effort.
               ? ['minimal', 'low', 'medium', 'high', 'max']
-              : ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+              : cli === 'mcode'
+                // mcode calls it `--effort`; a model that does not support it
+                // answers with its own clear error instead of running.
+                ? ['low', 'medium', 'high', 'xhigh', 'max']
+                : ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
       const saveModelAsDefault = () => writeDefaultModel(model);
 
@@ -2357,7 +2741,12 @@ function turnActionIcon(name) {
                   { value: '', label: '默认：动文件前问我' },
                   { value: 'full', label: '全部放行（慎用）' },
                 ]
-                : [
+                : cli === 'mcode'
+                  ? [
+                    { value: '', label: '默认：按它自己的策略（smart）' },
+                    { value: 'full', label: '全部放行（慎用）' },
+                  ]
+                  : [
             { value: '', label: '默认：只读，不改文件' },
             { value: 'full', label: '全部放行（可改可跑）' },
           ];
@@ -2411,25 +2800,30 @@ function turnActionIcon(name) {
         h('span', { className: 'ap-title' }, label(cli)),
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
-        h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 6 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v72'),
+        h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v73'),
         h('div', { className: 'ap-actions' },
           h('button', {
             className: `ap-chip${showHome ? ' is-on' : ''}`,
             onClick: () => setShowHome((value) => !value),
-            title: '总览：六家各擅长什么、现在能不能用',
+            title: '总览：各家各擅长什么、现在能不能用',
           }, '总览'),
           h('button', {
             className: `ap-chip${showHistory ? ' is-on' : ''}`,
             onClick: openHistory,
           }, showHistory ? '收起' : `历史 ${threads.length}`),
+          h('button', {
+            className: `ap-chip${showArts ? ' is-on' : ''}`,
+            onClick: () => setShowArts((value) => !value),
+            title: '产物：这次对话交回来的文件 + 工作目录里最近改过的文件',
+          }, showArts ? '收起' : '产物'),
           messages.length > 0
             ? h('button', { className: 'ap-chip', onClick: exportThread }, '导出')
             : null,
           h('button', {
             className: `ap-chip${showHealth ? ' is-on' : ''}`,
             onClick: toggleHealth,
-            title: '体检：6 个 agent 是否装好、现在谁在干活、谁上次失败了',
+            title: '体检：7 个 agent 是否装好、现在谁在干活、谁上次失败了',
           }, h('span', { className: `ap-chip-dot${healthBadge}` }), '体检'),
           h('button', {
             className: `ap-chip${showTerm ? ' is-on' : ''}`,
@@ -2484,7 +2878,9 @@ function turnActionIcon(name) {
             h('span', { style: { color: FAINT, fontSize: '11px', whiteSpace: 'nowrap' } },
               `${Math.round(entry.bytes / 1024)} KB · ${timeAgo(entry.updatedAt)}`))))
         : h('div', { style: { ...historySection, paddingTop: 0 } },
-          'Codex 不把可列出的历史放在磁盘上，这里只显示本面板记录的会话。'),
+          cli === 'mcode'
+            ? 'MiniMax Code 的会话由它自己管理（面板不读它的数据目录），这里只显示本面板记录的会话。'
+            : 'Codex 不把可列出的历史放在磁盘上，这里只显示本面板记录的会话。'),
 
       historyError ? h('div', { style: { ...historySection, color: '#f87171' } }, historyError) : null
       ) : null,
@@ -2493,7 +2889,7 @@ function turnActionIcon(name) {
       showHome ? h('div', { className: 'ap-home' },
         h('div', { className: 'ap-home-head' },
           h('div', { className: 'ap-home-headtext' },
-            h('div', { className: 'ap-home-title' }, '派塔台 · 一个界面调用六家 AI 编程助手'),
+            h('div', { className: 'ap-home-title' }, '派塔台 · 一个界面调用七家 AI 编程助手'),
             h('div', { className: 'ap-home-sub' },
               '挑一个顺手的，把任务用一句话交给它；不确定先用 Claude Code。')),
           h('button', { className: 'ap-chip ap-home-go', onClick: closeHome }, `直接进入 ${label(cli)}`)),
@@ -2525,9 +2921,18 @@ function turnActionIcon(name) {
               ready ? null : h('div', { className: 'ap-home-bad' },
                 agent.hint || '点右上角「体检」看缺什么'));
             }))
-          : h('div', { className: 'ap-home-sub' }, '正在读取六家的状态…'))
+          : h('div', { className: 'ap-home-sub' }, '正在读取各家的状态…'))
         : null,
       h('div', { className: 'ap-left', style: showHome ? { display: 'none' } : undefined },
+      models.stale
+        ? h('div', {
+          className: 'ap-notice',
+          style: { margin: '0 18px', padding: '7px 10px', borderRadius: 8, border: '1px solid rgba(248,113,113,.4)', background: 'rgba(248,113,113,.1)', color: '#fca5a5', fontSize: 12 },
+        }, `面板的服务端还是旧版，不认识 ${label(cli)}（模型、图标都被当成了别家）——重启 DSH，或在插件页把派塔台关一次再开。`)
+        : null,
+
+      showArts ? h('div', { className: 'ap-drawer' }, h(ArtifactDrawer, { cli, messages })) : null,
+
       h('div', { className: `ap-body-wrap${showTerm ? ' is-term' : ''}` },
       h('div', {
         className: `ap-grip${dragging ? ' is-drag' : ''}`,
@@ -2728,6 +3133,10 @@ function turnActionIcon(name) {
                 ? renderMarkdown(message.text)
                 : renderMarkdownCached(message.text))
             : (message.done || busy ? '' : h('span', { style: { opacity: 0.6 } }, '…'))),
+        // Deliverables: whatever files the answer points at become cards.
+        message.role === 'assistant' && message.text
+          ? h(ArtifactList, { text: message.text })
+          : null,
         // Cost is metadata, not the answer: keep it outside the bubble.
         message.cost
           ? h('div', { className: 'ap-foot' }, `成本 ≈ $${Number(message.cost).toFixed(4)}`)
@@ -2824,29 +3233,35 @@ function turnActionIcon(name) {
           disabled: busy,
           title: '添加图片或视频（视频会自动抽 3 帧）',
         }, '＋'),
-        (customModel || (model && !modelChoices(models).includes(model) && model !== models.current))
-          ? h('input', {
-            className: 'ap-model ap-model-input',
-            value: model,
-            autoFocus: true,
-            placeholder: modelDefaultLabel(models),
-            onChange: (event) => store.set({ model: event.target.value }),
-            title: '只对下一轮生效；清空并确认就回到配置里的模型',
-          })
-          : h('select', {
+        models.stale
+          ? h('select', {
             className: 'ap-model',
-            value: model,
-            onChange: (event) => {
-              if (event.target.value === '__custom') { setCustomModel(true); return; }
-              setCustomModel(false);
-              store.set({ model: event.target.value });
+            disabled: true,
+            title: '面板的服务端还是旧版，不认识这一家（把它的模型请求当成了别家）——重启 DSH，或在插件页把派塔台关一次再开',
+          }, h('option', { value: '' }, '重启 DSH 后才有这一家的模型'))
+          : (customModel || (model && !modelChoices(models).includes(model) && model !== models.current))
+            ? h('input', {
+              className: 'ap-model ap-model-input',
+              value: model,
+              autoFocus: true,
+              placeholder: modelDefaultLabel(models),
+              onChange: (event) => store.set({ model: event.target.value }),
+              title: '只对下一轮生效；清空并确认就回到配置里的模型',
+            })
+            : h('select', {
+              className: 'ap-model',
+              value: model,
+              onChange: (event) => {
+                if (event.target.value === '__custom') { setCustomModel(true); return; }
+                setCustomModel(false);
+                store.set({ model: event.target.value });
+              },
+              title: models.source || '配置里的模型',
             },
-            title: models.source || '配置里的模型',
-          },
-          h('option', { value: '' }, modelDefaultLabel(models)),
-          modelChoices(models).map((option) => h('option', { key: option, value: option },
-            modelHint(option) ? `${option}（${modelHint(option)}）` : option)),
-          h('option', { value: '__custom' }, '自定义…')),
+            h('option', { value: '' }, modelDefaultLabel(models)),
+            modelChoices(models).map((option) => h('option', { key: option, value: option },
+              modelHint(option) ? `${option}（${modelHint(option)}）` : option)),
+            h('option', { value: '__custom' }, '自定义…')),
         h('select', {
           className: 'ap-perm',
           value: permission,
@@ -3235,12 +3650,14 @@ function turnActionIcon(name) {
     const PiPanel = () => h(Boundary, null, h(Panel, { cli: 'pi' }));
     const OpenClawPanel = () => h(Boundary, null, h(Panel, { cli: 'openclaw' }));
     const OpenCodePanel = () => h(Boundary, null, h(Panel, { cli: 'opencode' }));
+    const McodePanel = () => h(Boundary, null, h(Panel, { cli: 'mcode' }));
     const ClaudeIcon = (props) => h(SidebarIcon, { ...props, cli: 'claude' });
     const CodexIcon = (props) => h(SidebarIcon, { ...props, cli: 'codex' });
     const HermesIcon = (props) => h(SidebarIcon, { ...props, cli: 'hermes' });
     const PiIcon = (props) => h(SidebarIcon, { ...props, cli: 'pi' });
     const OpenClawIcon = (props) => h(SidebarIcon, { ...props, cli: 'openclaw' });
     const OpenCodeIcon = (props) => h(SidebarIcon, { ...props, cli: 'opencode' });
+    const McodeIcon = (props) => h(SidebarIcon, { ...props, cli: 'mcode' });
 
     return {
       inject: ['slots'],
@@ -3249,7 +3666,7 @@ function turnActionIcon(name) {
         ensureGlobalCss()
         // 右下角的「谁在飞」浮标：跟插件同生命周期（disable 时不留下孤儿节点）。
         // ctx.effect 是 Cordis 内核能力，不是服务；真机上按理都在，这里仍做一层防御，
-        // 免得将来某版客户端容器少了它就带崩整个 apply（六个面板一起注册失败）。
+        // 免得将来某版客户端容器少了它就带崩整个 apply（所有面板一起注册失败）。
         if (typeof ctx.effect === 'function') {
           ctx.effect(() => {
             BUSY_HUD.start()
@@ -3265,6 +3682,7 @@ function turnActionIcon(name) {
           { id: 'ai-pi', label: 'Pi', icon: PiIcon, panel: PiPanel },
           { id: 'ai-openclaw', label: 'OpenClaw', icon: OpenClawIcon, panel: OpenClawPanel },
           { id: 'ai-opencode', label: 'OpenCode', icon: OpenCodeIcon, panel: OpenCodePanel },
+          { id: 'ai-mcode', label: 'MiniMax Code', icon: McodeIcon, panel: McodePanel },
         ];
         for (const entry of entries) {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({

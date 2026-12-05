@@ -1,9 +1,9 @@
 # 派塔台（PI TOWER）· 详细说明
 
-> 一个 DSH 插件，把本机的 **6 个 CLI agent** 收进同一个界面：统一对话、统一终端、统一放行、统一续飞。
+> 一个 DSH 插件，把本机的 **7 个 CLI agent** 收进同一个界面：统一对话、统一终端、统一放行、统一续飞。
 > 它**不自研 agent 能力** —— 只做接入与呈现。你配的仍然是各家 CLI 自己的模型与权限。
 
-版本：`1.72.0`（UI 迭代号 `v72`）。
+版本：`1.73.0`（UI 迭代号 `v73`）。
 
 ---
 
@@ -12,7 +12,7 @@
 塔台不替飞机飞，只做三件事：**统一视野**（侧栏一眼看谁在跑）、**统一放行**（审批卡片一处点）、**统一续飞**（会话接续）。
 「派」是助手名 π：圆周率不重复，但都在同一个圆上。
 
-## 接入的六个 agent
+## 接入的七个 agent
 
 | 键 | 显示名 | 入口 |
 |---|---|---|
@@ -22,14 +22,30 @@
 | `pi` | Pi | `pi`（`--session-id` 续会话） |
 | `openclaw` | OpenClaw | `openclaw`（`tui --session`） |
 | `opencode` | OpenCode | `opencode`（`run --format json` / TUI `-s`） |
+| `mcode` | MiniMax Code | `mcode exec --output-format stream-json`（`--session <id>` 续会话）/ TUI `mcode` |
 
 每个 agent 在左侧栏有独立入口 + 独立上下文（各自的会话、模型、权限、思考档），互不串台。
+
+### MiniMax Code（`mcode`）的能力与边界
+
+- **怎么跑**：`mcode exec --output-format stream-json`，每行一个 JSON 对象（都带 `schemaVersion` / `sequence` / `runId` / `sessionId` / `turnId` / `type`）。面板按 `type` 与 `item.type` 泛化分派：**未知类型一律忽略，绝不因形状不认识而崩**。
+  - 正文取 `item.completed` 的 `item.content`（`item.type === "agent_message"`）；`item.started` / `item.updated` 的 `contentDelta` 只作为「这一轮被中断、没等到 completed」时的兜底，正常情况下**不重复输出**。
+  - `reasoning` 项进「思考」折叠块；`tool_call` 项（`item.toolCall`）变成工具卡片（等参数到齐再出卡，所以卡片带的是真命令 / 真文件名）。
+  - `turn.completed` 给 usage，`exec.completed` 是结束判据：**有 `output` 正文 + `status === "succeeded"` + 退出码 0**（面板不只看 usage）。
+  - 续接：把上一轮的 `sessionId`（形如 `mvs_<32 hex>`）存进面板自己的会话记录，下一轮传 `--session <id>`；流里会出现 `session.resumed`。
+- **提示词走 stdin**（`--input -`，UTF-8）：Windows 把 argv 交给子进程时走 ANSI 代码页，中文会被转坏；而且**只有显式 `-` 才读 stdin**，不带它时无人值守的运行不会卡住等输入。
+- **安全上限**：`--timeout`（默认 `30m`，配置键 `mcodeTimeout`，留空 = 关）与 `--max-steps`（默认 `100`，配置键 `mcodeMaxSteps`，`0` = 关）。两者都做形状校验，写错不会变成另一个 argv 词。
+- **模型**：默认**不传 `--model`**（用 mcode 自己的默认模型，它由它自己的配置文件决定）；面板里选了模型才传 `--model minimax/<id>`，**只对本次运行生效，面板不写它的配置**。思考档映射到 `--effort`（`low/medium/high/xhigh/max`；模型不支持时 CLI 自己会给出明确报错）。
+- **权限**：`--permission` 只映射两档 —— 默认不传（用 mcode 自己的 `smart`）、面板「全部放行」→ `full`。`ask` 需要 TUI/ACP 宿主，`off` 的语义面板没有验证过，所以**都不提供**。
+- **key**：面板只**读** `MINIMAX_API_KEY`（同名环境变量优先，其次 `~/.mmx/config.json`）并作为环境变量传给子进程；**不在面板里跑 `mcode provider set-minimax-key`，也不写它的任何配置文件**。mcode 的非交互 key 配置只有它自带的两条命令（`mcode provider use api-key` / `mcode provider set-minimax-key --api-key-env <环境变量名>`，**不接受命令行明文 key**）。
+- **必须用真 `node.exe`**：它的包带一个按「安装时的 Node」编译的原生模块（`better-sqlite3`），Electron 自带的 node 模式会报 `NODE_MODULE_VERSION` 不匹配而整轮失败（实测：同一句 `mcode exec` 在 Electron-as-node 下失败、在真 node.exe 下成功）。所以对话与终端都走面板已经会找的真 `node.exe`（PATH 优先，不写死任何机器路径）。
+- **面板不读也不写它的数据目录**（`%USERPROFILE%\.minimax`）：默认模型、会话列表都在它自己那边，面板只做接入与呈现；「设为默认」对它是灰的。
 
 ## 第一次打开：三步就能用起来
 
 面向没用过 agent 的人，不需要先学任何概念：
 
-1. **总览首页**：打开插件先看到六张卡片 —— 每家「擅长什么」+ 现在能不能用（绿灯 / 红灯 + 缺什么）。点一张卡片就进它的对话。表头「总览」chip 随时能回来。
+1. **总览首页**：打开插件先看到七张卡片 —— 每家「擅长什么」+ 现在能不能用（绿灯 / 红灯 + 缺什么）。点一张卡片就进它的对话。表头「总览」chip 随时能回来。
 2. **空状态有可点的示例**：新会话不再是空白输入框，上面有一句「它擅长什么」+ 三个示例，**点一下就填进输入框**，改完再发。
 3. **不会写提示词也有起手式**：输入框上方四个 chip（解释这段代码 / 帮我修报错 / 写个脚本 / 总结这个文件），点一下把骨架填进去，空白处补上自己的内容。
 
@@ -45,6 +61,11 @@
 - **插话与排队**：运行中发的消息会排队，等这一轮结束按序发出。
 - **失败说人话**：非零退出、无输出、写文件冲突都有具体提示，不甩原始 stderr；**v69 起带报错词典** —— 401/402/429/400/模型不存在/工作目录缺失/没装好/超时/进程被占/异常退出，各自翻成「发生了什么 + 你该做什么」，原始报错折叠可查。
 
+**交付产物**
+- agent 回答里提到的本机文件会变成**产物卡片**：图片直接显示、点一下全屏放大（可缩放 / 下载 / 新窗口）；视频、音频直接播；网页与 PDF 在面板内嵌预览（网页跑在沙箱里，读不到面板的存储）；其它类型给「下载 / 打开」。
+- 表头「产物」chip 打开**产物清单**：这次对话提到的文件 + 工作目录里最近改过的文件。
+- **只读，且只放行白名单类型**（图片 / 视频 / 音频 / PDF / 网页 / 文本 / 代码 / Office / 压缩包），文件只能来自各家的工作目录。`.env`、`secret`、`credential`、`password`、`*.pem`、`id_rsa` 之类，以及 `.ssh`、`.git`、`node_modules`、`.dsh`、`.minimax` 等目录一律拒绝；符号链接不许跳出工作目录。「打开」用系统默认程序，**代码文件只打开它所在的文件夹，不会执行**。
+
 **放行**
 - **审批卡片**：claude 走自建 MCP 的 `--permission-prompt-tool`，点「允许 / 拒绝」直达 CLI；socket 断开即拒、120 秒超时，不会静默挂住。
 - 其余 CLI 按各自的口令给「完全放行」（pi `trust`、opencode `--auto`、其余 `full`），可在面板里切换。
@@ -59,7 +80,7 @@
 - 侧栏每个 agent 图标上的**状态点**：谁在干活一目了然。
 - **「谁在飞」浮标**：窗口正中间顶部一条胶囊，列出正在跑的 agent 与已跑时长 —— 挂在页面上，**切到别的面板甚至回到主对话也还在**。
 - **提问刻度列**：对话右缘一列小横杠，一根 = 你的一次提问；滚动时高亮当前读到哪一次，点一下平滑跳过去。
-- **体检**：表头「体检」chip 一张六行状态卡 —— 装没装、工作目录对不对、版本、今天跑了几轮、上轮多久、上次失败原因，缺什么直接给安装命令。
+- **体检**：表头「体检」chip 一张状态卡（每个 agent 一行）—— 装没装、工作目录对不对、版本、今天跑了几轮、上轮多久、上次失败原因，缺什么直接给安装命令。
 - **角色与记忆**：给每个 agent 写角色/偏好（面板只做补充与提醒，**不新建第二套记忆**）。
 
 **bot 化**
@@ -73,47 +94,51 @@ cd <插件目录>
 npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必须本机编译）
 ```
 
-启用插件 → 左侧栏出现六个 agent 入口 → 点「体检」确认每个 CLI 的路径与工作目录。
+启用插件 → 左侧栏出现七个 agent 入口 → 点「体检」确认每个 CLI 的路径与工作目录。
 
 ## 装完即用：自发现 + 技能 + 配置工具
 
 面向「装完插件就能用」，三件事一起做：
 
-1. **路径自发现（`discover.js`）**：**发布包里不写任何一台机器的路径**（内置默认全为空）。配置里写的路径在这台机器上不存在时，面板自己去 **PATH → npm 全局目录 → 常见安装位置** 找；工作目录不存在时回落到共享目录 / 面板进程目录 / 用户主目录，并在体检里如实标出「来源」。npm 的 `.cmd` shim 不能被现代 Node 直接 spawn，面板会解析出它真正运行的入口（`.exe` 直接跑，`.js` 用 Node 跑；终端页签一律用真 `node.exe`）。**只读探测，不写任何一家的内部配置。** 设 `autoDiscover: false` 可关掉；`extraSearchDirs` 可补自定义安装位置（按目录找可执行文件，按 npm 前缀找包内入口）。
-2. **随插件发技能 `pi-tower`**：启用插件时写入 `~/.dsh/skills/pi-tower/SKILL.md`（DSH 的用户级技能目录）。它是一份**完整的 Windows 装机手册**：用户只需要给 DSH 一个 API key（非常见厂商再加 base URL 与模型名）和一句同意，DSH 就能照着它自检、装缺的 CLI、逐家写配置（每家给配置文件路径与可直接套用的示例，openclaw / hermes 用它们自带的非交互命令）、验证、再教用户怎么用面板；边界也写在里面。升级覆盖；停用插件时删除 —— 但只删面板自己写的那份，用户改过就留着。
+1. **路径自发现（`discover.js`）**：**发布包里不写任何一台机器的路径**（内置默认全为空）。配置里写的路径在这台机器上不存在时，面板自己去 **PATH → npm 全局目录 → 常见安装位置** 找；工作目录不存在时回落到共享目录 / 面板进程目录 / 用户主目录，并在体检里如实标出「来源」。npm 的 `.cmd` shim 不能被现代 Node 直接 spawn，面板会解析出它真正运行的入口（`.exe` 直接跑，`.js` 用 Node 跑；终端页签一律用真 `node.exe`，mcode 因原生模块也必须用真 `node.exe`）。**只读探测，不写任何一家的内部配置。** 设 `autoDiscover: false` 可关掉；`extraSearchDirs` 可补自定义安装位置（按目录找可执行文件，按 npm 前缀找包内入口）。
+2. **随插件发技能 `pi-tower`**：启用插件时写入 `~/.dsh/skills/pi-tower/SKILL.md`（DSH 的用户级技能目录）。它是一份**完整的 Windows 装机手册**：用户只需要给 DSH 一个 API key（非常见厂商再加 base URL 与模型名）和一句同意，DSH 就能照着它自检、装缺的 CLI、逐家写配置（每家给配置文件路径与可直接套用的示例，openclaw / hermes / mcode 用它们自带的非交互命令）、验证、再教用户怎么用面板；边界也写在里面。升级覆盖；停用插件时删除 —— 但只删面板自己写的那份，用户改过就留着。
 3. **给 DSH 的工具 `ai_panel_setup`**：`mode: "check"` 逐家报告「能不能用 / 实际跑哪个文件 / 来源 / 工作目录 / 安装命令」；`mode: "apply"` 把 `paths` / `cwds` 写进**派塔台自己的配置**（走官方 `configEditor`，不碰用户的 `cordis.patch.yml` 写法，也不碰任何一家的内部配置）。profile 存不了插件配置时，apply 改写面板的**本机配置** `~/.dsh/ai-panel-config.json`（不进包、不进 git，下次面板启动生效）。有 agent 正在跑时 apply 会被拒绝（写配置会重启面板）。
 
-六家都是 CLI，**不需要各自的账号**：它们用**用户自己的 API key**，面板只负责把 DSH 凭据 / 环境变量里的 key 传给 CLI。
-★ 但 **key 之外有几家还要它们自己的配置**（claude 的 `settings.json`、codex 的 `config.toml`、pi 的 `models.json`、opencode 的 `opencode.jsonc`、openclaw 的 `openclaw.json` + `.env`、hermes 的 `hermes model`）—— 面板不写这些，缺了就在体检里如实报告；逐家的路径、示例与坑都写在技能 `pi-tower` 里，由用户的 DSH 在征得同意后代写（先给用户看、已存在的文件先备份、key 不回显）。
-★ 面板唯一会写的别家文件，是 claude `settings.json` 与 codex `config.toml` 里的**模型行**（仅当用户在输入框上排点「设为默认」，写前自动备份 `.bak-时间戳`）；pi / opencode / openclaw / hermes 的「设为默认」是灰的，按技能里各自的做法改。
+各家都是 CLI，**不需要各自的账号**：它们用**用户自己的 API key**，面板只负责把 DSH 凭据 / 环境变量里的 key 传给 CLI。
+★ 但 **key 之外有几家还要它们自己的配置**（claude 的 `settings.json`、codex 的 `config.toml`、pi 的 `models.json`、opencode 的 `opencode.jsonc`、openclaw 的 `openclaw.json` + `.env`、hermes 的 `hermes model`、mcode 自己的 `defaultModel`）—— 面板不写这些，缺了就在体检里如实报告；逐家的路径、示例与坑都写在技能 `pi-tower` 里，由用户的 DSH 在征得同意后代写（先给用户看、已存在的文件先备份、key 不回显）。
+★ 面板唯一会写的别家文件，是 claude `settings.json` 与 codex `config.toml` 里的**模型行**（仅当用户在输入框上排点「设为默认」，写前自动备份 `.bak-时间戳`）；pi / opencode / openclaw / hermes / mcode 的「设为默认」是灰的，按技能里各自的做法改。
 
 ## 配置项（插件 config）
 
 | 键 | 说明 |
 |---|---|
-| `claudePath` / `codexPath` / `piPath` / `hermesPath` / `openclawEntry` / `opencodePath` | 各 CLI 的可执行文件；**内置默认为空 = 自动发现** |
-| `claudeCwd` / `codexCwd` / `piCwd` / `hermesCwd` / `openclawCwd` / `opencodeCwd` | 各 CLI 的工作目录（缺了会回落到默认，并在体检里标出） |
-| `cwd` | 六家共享的默认工作目录 |
+| `claudePath` / `codexPath` / `piPath` / `hermesPath` / `openclawEntry` / `opencodePath` / `mcodePath` | 各 CLI 的可执行文件；**内置默认为空 = 自动发现** |
+| `claudeCwd` / `codexCwd` / `piCwd` / `hermesCwd` / `openclawCwd` / `opencodeCwd` / `mcodeCwd` | 各 CLI 的工作目录（缺了会回落到默认，并在体检里标出） |
+| `cwd` | 各家共享的默认工作目录 |
 | `extraSearchDirs` | 额外搜索目录：按目录找可执行文件、按 npm 前缀找包内入口（openclaw / opencode） |
 | `openclawSnapshotsRoot` | 面板私有 openclaw 快照的根目录（`<根>\<版本>\node_modules\openclaw\openclaw.mjs`） |
 | `claudeGuardrails` | 自带的拒绝清单文件；留空 = 运行时在本机生成（见「隐私与边界」） |
+| `mcodeTimeout` | mcode 单轮 `--timeout`（默认 `30m`；留空 = 不传） |
+| `mcodeMaxSteps` | mcode 单轮 `--max-steps`（默认 `100`；`0` = 不传） |
 | `autoDiscover` | 默认开；设 `false` 则只用配置里写的路径 |
 | `idleTimeoutMs` | 多久没有任何输出才算卡住（不是整轮上限） |
 | `personas` | 角色/偏好文本，按 cli 存 |
 
 **配置来源优先级**：面板配置页（profile）> 本机配置 `~/.dsh/ai-panel-config.json` > 内置默认（空）。本机配置是面板自己的文件，不进包、不进 git。
 
-## 两条 Windows 坑（踩过，记在这儿）
+## 三条 Windows 坑（踩过，记在这儿）
 
 1. **pty 里必须跑真 `node.exe`**：用 Electron 自带的 node 模式启动子进程，写 ConPTY 会 0 字节，表现为「终端连不上」。插件会自动从 PATH 找真 node。
-2. **中文提示词走 stdin**：直接放进 argv 会被系统 ANSI 代码页转坏，所以 codex / opencode / pi 的 prompt 一律写入 stdin。
+2. **中文提示词走 stdin**：直接放进 argv 会被系统 ANSI 代码页转坏，所以 codex / opencode / pi / mcode 的 prompt 一律写入 stdin。
+3. **mcode 的原生模块只认真 node**：它包里的 `better-sqlite3` 是按安装时的 Node 编译的，Electron 自带的 node 模式会报 `NODE_MODULE_VERSION` 不匹配并整轮失败 —— 所以 mcode 的对话与终端都用真 `node.exe`（与第 1 条同一个发现逻辑）。
 
 ## 隐私与边界
 
-- 面板只读各 CLI 的配置来**探测**「它有没有记忆、连的哪个库」，然后提醒 agent 自己去查、自己去记 —— **不写它们的配置文件、不写它们的记忆库**。
+- 面板只读各 CLI 的配置来**探测**「它有没有记忆、连的哪个库」，然后提醒 agent 自己去查、自己去记 —— **不写它们的配置文件、不写它们的记忆库**。mcode 的数据目录（`%USERPROFILE%\.minimax`）面板**既不读也不写**。
 - 密钥不落代码、不进 git、不在对话里出现：`VECTIDE_API_KEY` / `MINIMAX_API_KEY` 这类 key 由面板**只读**（DSH 凭据库 `~/.dsh/.credentials.yaml`、环境变量、`~/.mmx/config.json`），在 spawn 时注入；面板**从不写**任何密钥文件。
-- **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 六家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
+- **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 各家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
 - 给 Claude 的拒绝清单（`--settings`）是**运行时在本机生成**的 `~/.dsh/ai-panel-guardrails.claude.json`：拒绝 Claude 读用户自己的凭据文件（DSH 凭据库、`~/.mmx/config.json`、openclaw 的配置与 `.env`）以及面板工作目录里的 `kb-secret.env` / `db-secret.env`；它与项目已有的设置**合并**，不替换，也不改 Claude 的任何配置文件。
+- 产物通道（`/dsh-ai-panel/file`、`/dsh-ai-panel/artifacts`、`/dsh-ai-panel/open`）**只读**：不写、不删、不改任何文件，只服务工作目录内的白名单类型（细则见「能力一览 → 交付产物」）。
 
 ## 版本口径
 

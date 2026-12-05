@@ -21,6 +21,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { AGENTS, probe as probeAgents, resolveShim, effectiveCwd } from './discover.js'
+import { registerArtifactRoutes } from './artifacts.js'
 
 // node-pty is a native addon installed into this package's own node_modules; it
 // is optional so a missing build degrades to "terminal tab unavailable" instead
@@ -70,6 +71,16 @@ const DEFAULTS = {
   /** OpenCode (sst/opencode): one real exe, `run --format json` streams events. */
   opencodePath: '',
   opencodeCwd: '',
+  /**
+   * MiniMax Code CLI (npm @minimax-ai/code, command `mcode`): `mcode exec
+   * --output-format stream-json` prints one JSON object per line. Its entry is
+   * the package's own cli.js, so the discovered install is an npm `.cmd` shim.
+   */
+  mcodePath: '',
+  mcodeCwd: '',
+  /** Safety caps for one mcode run (`--timeout` / `--max-steps`); '' / 0 = off. */
+  mcodeTimeout: '30m',
+  mcodeMaxSteps: 100,
   /** Extra directories to search (binaries) / treat as npm prefixes (packages). */
   extraSearchDirs: [],
   /** Root of the panel's private openclaw snapshots (`<root>\<version>\node_modules\...`). */
@@ -85,7 +96,7 @@ const DEFAULTS = {
 /**
  * 面板的**本机配置**：`~/.dsh/ai-panel-config.json`。
  *
- * 发布包里不能带任何一台机器的路径，所以「这台机器把六家装在哪」写在这里 ——
+ * 发布包里不能带任何一台机器的路径，所以「这台机器把各家装在哪」写在这里 ——
  * 它是面板自己的文件（和 `ai-panel-personas.json` / `ai-panel-bots.json` 一起放），
  * 不进包、不进 git、也不碰任何一家的内部配置。
  * 优先级：面板配置页（rawConfig）> 本机配置 > 内置默认（空）。
@@ -231,6 +242,15 @@ function ptySpecRaw(cli, config, session) {
       env: { ...base },
     }
   }
+  if (cli === 'mcode') {
+    // Its own TUI; `--session <id>` opens an existing session instead of a new
+    // one (same id the chat turns carry, so the terminal picks the thread up).
+    return {
+      file: config.mcodePath,
+      args: resume ? ['--session', resume] : [],
+      env: { ...base },
+    }
+  }
   return null
 }
 
@@ -297,7 +317,7 @@ function guardrailRules(config) {
     path.join(home, '.openclaw', '.env'),
   ]
   const dirs = new Set()
-  for (const key of ['cwd', 'claudeCwd', 'codexCwd', 'hermesCwd', 'piCwd', 'openclawCwd', 'opencodeCwd']) {
+  for (const key of ['cwd', 'claudeCwd', 'codexCwd', 'hermesCwd', 'piCwd', 'openclawCwd', 'opencodeCwd', 'mcodeCwd']) {
     const dir = String(config?.[key] ?? '').trim()
     if (dir && fs.existsSync(dir)) dirs.add(dir)
   }
@@ -722,7 +742,7 @@ function newestMtime(target) {
 /**
  * A scheduled turn has nobody to answer approval prompts, so it must run with
  * the "full permission" equivalent of whichever CLI it is: claude spells it
- * bypassPermissions, codex/opencode take 'full', pi only has project trust.
+ * bypassPermissions, codex/opencode/mcode take 'full', pi only has project trust.
  */
 function botPermission(cli) {
   if (cli === 'claude') return 'bypassPermissions'
@@ -931,6 +951,173 @@ function clipText(value, limit = 12000) {
 }
 
 /**
+ * mcode's `exec --output-format stream-json`: one JSON object per line, every
+ * line carrying schemaVersion / sequence / runId / sessionId / turnId / type.
+ *
+ * Measured shape (0.8.2): exec.started → session.started | session.resumed →
+ * turn.started → item.started / item.updated / item.completed (item.type is
+ * agent_message, reasoning, tool_call, …) → turn.completed (usage) →
+ * exec.completed (result, same shape as `--output-format json`).
+ *
+ * ★ Everything is dispatched on `type` / `item.type` only: an unknown type is
+ *   ignored, never thrown on.
+ * ★ The answer comes from `item.completed`'s `item.content`. The
+ *   `contentDelta` of `item.started` / `item.updated` is only kept as a
+ *   fallback for a message that never completed — emitting both would print
+ *   the same sentence twice in the bubble.
+ * ★ `exec.completed` is the end of the run; the caller treats it as "the CLI
+ *   reported a result" (the exit code is still checked separately).
+ *
+ * @param send       panel event sink (`{kind, ...}`), same contract as the chat route
+ * @param sendSession called with the session id (`mvs_…`) the run belongs to
+ */
+export function createMcodeParser(send, sendSession = () => {}) {
+  /** item id -> { type, body }: streamed deltas, used only when nothing completed. */
+  const streamed = new Map()
+  /** Tool cards already emitted (a tool item reports started *and* completed). */
+  const toolsSent = new Set()
+  let sentText = false
+  let finished = false
+
+  const emitText = (value) => {
+    const body = String(value ?? '')
+    if (!body) return
+    sentText = true
+    send({ kind: 'text', text: body })
+  }
+  const emitThinking = (value) => {
+    const body = String(value ?? '')
+    if (body) send({ kind: 'thinking', text: body.slice(0, 4000) })
+  }
+  /** What a tool card leads with: the command / file / description it was given. */
+  const detailOf = (input) => {
+    if (!input || typeof input !== 'object') return ''
+    const pick = input.command ?? input.filePath ?? input.file_path ?? input.path
+      ?? input.pattern ?? input.url ?? input.description ?? input.code
+    return String(pick ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)
+  }
+  const emitTool = (item) => {
+    const id = String(item.id ?? '')
+    if (id && toolsSent.has(id)) return
+    if (id) toolsSent.add(id)
+    const call = item.toolCall && typeof item.toolCall === 'object' ? item.toolCall : {}
+    const input = call.input ?? item.input
+    let args = ''
+    try { args = JSON.stringify(input ?? {}).slice(0, 6000) } catch { args = '' }
+    send({
+      kind: 'tool',
+      name: String(call.name ?? item.name ?? item.type ?? 'tool').slice(0, 80),
+      detail: detailOf(input),
+      args,
+    })
+  }
+
+  /**
+   * One stream-json line. Returns true once `exec.completed` has been seen.
+   * A line that is not JSON (or not an object) is ignored.
+   */
+  const line = (raw) => {
+    const text = String(raw ?? '').trim()
+    if (!text.startsWith('{')) return finished
+    let event
+    try { event = JSON.parse(text) } catch { return finished }
+    if (!event || typeof event !== 'object') return finished
+    if (typeof event.sessionId === 'string' && event.sessionId) sendSession(event.sessionId)
+    const type = String(event.type ?? '')
+
+    if (type === 'item.started' || type === 'item.updated' || type === 'item.completed') {
+      const item = event.item && typeof event.item === 'object' ? event.item : {}
+      const id = String(item.id ?? '')
+      const itemType = String(item.type ?? '')
+      const delta = typeof item.contentDelta === 'string' ? item.contentDelta : ''
+      if (delta && id && (itemType === 'agent_message' || itemType === 'reasoning')) {
+        const previous = streamed.get(id)
+        streamed.set(id, { type: itemType, body: `${previous?.body ?? ''}${delta}` })
+      }
+      if (itemType === 'tool_call') {
+        // The card waits for the arguments: mcode reports a tool as `started`
+        // before its input exists (run_code arrives with an empty input and
+        // fills it in on a later `item.updated`), and a card without arguments
+        // says nothing. `item.completed` is the last chance, so a tool whose
+        // input never showed up still gets its card.
+        const id = String(item.id ?? '')
+        const call = item.toolCall && typeof item.toolCall === 'object' ? item.toolCall : {}
+        const input = call.input ?? item.input
+        const hasInput = Boolean(input && typeof input === 'object' && Object.keys(input).length > 0)
+        if (!id || !toolsSent.has(id)) {
+          if (hasInput || type === 'item.completed') emitTool(item)
+        }
+        return finished
+      }
+      if (type !== 'item.completed') return finished
+      const content = typeof item.content === 'string' ? item.content : ''
+      const fallback = id ? streamed.get(id)?.body ?? '' : ''
+      if (id) streamed.delete(id)
+      if (itemType === 'agent_message') emitText(content || fallback)
+      else if (itemType === 'reasoning') emitThinking(content || fallback)
+      // Any other item.type (patches, todos, …) has a shape we do not know:
+      // leave it out rather than guess — and never fail the turn over it.
+      return finished
+    }
+
+    if (type === 'turn.completed') {
+      const usage = event.usage && typeof event.usage === 'object' ? event.usage : {}
+      send({
+        kind: 'usage',
+        usage: {
+          input: usage.inputTokens ?? null,
+          output: usage.outputTokens ?? null,
+          cacheRead: usage.cacheReadTokens ?? null,
+          cacheWrite: null,
+          durationMs: event.durationMs ?? null,
+        },
+      })
+      return finished
+    }
+
+    if (type === 'exec.completed') {
+      finished = true
+      const result = event.result && typeof event.result === 'object' ? event.result : {}
+      const usage = result.usage && typeof result.usage === 'object' ? result.usage : {}
+      // Verdict: an `output` body plus status === 'succeeded' (the route still
+      // checks the exit code). Only fall back to `output` when no message item
+      // carried the text, so a normal run never prints it twice.
+      if (!sentText && typeof result.output === 'string') emitText(result.output)
+      if (result.status && result.status !== 'succeeded') {
+        const detail = typeof result.error === 'string' ? `：${result.error.slice(0, 300)}` : ''
+        send({ kind: 'error', text: `mcode 这一轮没有成功（status: ${String(result.status)}）${detail}` })
+      }
+      send({
+        kind: 'result',
+        ok: result.status === 'succeeded',
+        cost: null,
+        turns: null,
+        usage: {
+          input: usage.inputTokens ?? null,
+          output: usage.outputTokens ?? null,
+          cacheRead: usage.cacheReadTokens ?? null,
+          cacheWrite: null,
+          durationMs: result.durationMs ?? null,
+        },
+      })
+      return true
+    }
+    return finished
+  }
+
+  /** End of the run: a message that only ever streamed deltas still gets shown. */
+  const flush = () => {
+    for (const entry of streamed.values()) {
+      if (entry?.type === 'agent_message') emitText(entry.body)
+      else if (entry?.type === 'reasoning') emitThinking(entry.body)
+    }
+    streamed.clear()
+  }
+
+  return { line, flush, get finished() { return finished } }
+}
+
+/**
  * What this round actually changed on disk.
  *
  * Codex edits files by running shell commands (Set-Content, >, etc.), so it
@@ -1112,6 +1299,7 @@ export function cliModels(cli, options = {}) {
   if (cli === 'openclaw') return openclawModels(options.config)
   if (cli === 'hermes') return hermesModels(options.config)
   if (cli === 'opencode') return opencodeModels(options.config)
+  if (cli === 'mcode') return mcodeModels()
   const file = path.join(home, 'config.toml')
   let text = ''
   try { text = fs.readFileSync(file, 'utf8') } catch { /* defaults */ }
@@ -1246,14 +1434,32 @@ function hermesModels(config) {
   }
 }
 
+/**
+ * mcode: the panel reads **nothing** of mcode's own — its default model lives in
+ * its own config file under its data directory, which the panel must neither
+ * read nor write. So there is no `current` (the "默认" entry means "let mcode
+ * decide", i.e. the panel passes no `--model`), and the list below is only a
+ * convenience of per-run overrides: whatever is picked here reaches the CLI as
+ * `--model minimax/<id>` for that one run and is never persisted anywhere.
+ */
+function mcodeModels() {
+  return {
+    cli: 'mcode',
+    current: null,
+    source: '默认用 mcode 自己的默认模型（面板不读也不写它的配置）；这里选的只对本次运行生效',
+    options: ['minimax/MiniMax-M4', 'minimax/MiniMax-M3.1-Flash', 'minimax/MiniMax-M3'],
+  }
+}
+
 export function setCliModel(cli, model, options = {}) {
   // Only these two keep a single "default model" line the panel may safely
-  // touch. The other four store their catalogue somewhere else (pi models.json,
-  // opencode jsonc, openclaw.json, hermes yaml): falling through to codex's
-  // config.toml for them — or letting the route coerce an unknown cli to claude
-  // — would edit a DIFFERENT CLI's file and then report success.
+  // touch. The other five store their catalogue somewhere else (pi models.json,
+  // opencode jsonc, openclaw.json, hermes yaml, mcode's own config): falling
+  // through to codex's config.toml for them — or letting the route coerce an
+  // unknown cli to claude — would edit a DIFFERENT CLI's file and then report
+  // success.
   if (cli !== 'claude' && cli !== 'codex') {
-    throw new Error(`${cli} 的默认模型不能由面板写入（面板不改这一家的配置文件）。请按 pi-tower 技能里这一家的做法改：openclaw 用 openclaw config set，opencode 改 opencode.jsonc 的 model，pi 改 models.json，hermes 用 hermes model`)
+    throw new Error(`${cli} 的默认模型不能由面板写入（面板不改这一家的配置文件）。请按 pi-tower 技能里这一家的做法改：openclaw 用 openclaw config set，opencode 改 opencode.jsonc 的 model，pi 改 models.json，hermes 用 hermes model，mcode 改它自己配置里的 defaultModel`)
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   if (cli === 'claude') {
@@ -1385,7 +1591,14 @@ const CWD_SOURCE_TEXT = {
   home: '用户主目录（默认）',
 }
 
-/** 给 DSH 看的一份人话自检：六家各自能不能用、实际跑哪个文件、目录是哪来的。 */
+/**
+ * Reasoning levels `mcode exec --effort` accepts. The panel only ever passes one
+ * of these (it never forwards an arbitrary string as a flag value), and the CLI
+ * itself rejects a level the selected model does not support.
+ */
+const MCODE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+/** 给 DSH 看的一份人话自检：各家各自能不能用、实际跑哪个文件、目录是哪来的。 */
 function renderSetupReport(discovery, config) {
   const lines = ['派塔台自检（只读探测：没有改动任何配置，也没有安装任何东西）', '']
   const fromText = { config: '按配置', discovered: '自动发现', default: '按内置默认路径', none: '没找到' }
@@ -1400,7 +1613,7 @@ function renderSetupReport(discovery, config) {
     }
     if (agent.shim) lines.push(`  它是 .cmd shim，实际运行：${agent.shim}`)
     lines.push(`  工作目录：${agent.cwd}（${CWD_SOURCE_TEXT[agent.cwdSource] ?? agent.cwdSource}）`)
-    if (!ok) lines.push(`  安装：${agent.install}`)
+    if (!ok) lines.push(`  安装：${agent.install}${agent.node ? `（需要 Node ${agent.node}）` : ''}`)
   }
   const missing = discovery.agents.filter((agent) => {
     const file = resolved(agent)
@@ -1409,8 +1622,8 @@ function renderSetupReport(discovery, config) {
   lines.push('')
   lines.push(missing.length
     ? `还缺 ${missing.length} 个：${missing.map((agent) => agent.label).join('、')}。CLI 本体由用户自己装（用上面的安装命令），装完再跑一次 check。`
-    : '六个 agent 都能用。')
-  lines.push('六家都是 CLI，不需要各自的账号：它们用用户自己的 API key（面板把 DSH 凭据 / 环境变量里的 key 传给 CLI），面板不写任何一家的内部配置。')
+    : `${discovery.agents.length} 个 agent 都能用。`)
+  lines.push('各家都是 CLI，不需要各自的账号：它们用用户自己的 API key（面板把 DSH 凭据 / 环境变量里的 key 传给 CLI），面板不写任何一家的内部配置。')
   lines.push(`搜索过的目录：${discovery.dirs.length} 个（PATH、npm 全局目录、常见安装位置）。`)
   return lines.join('\n')
 }
@@ -1520,7 +1733,7 @@ export function apply(ctx, rawConfig = {}) {
     }
     const dispose = tools.register({
       name: 'ai_panel_setup',
-      description: 'Check or configure the PI TOWER (派塔台) panel\'s six CLI agents (Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode). '
+      description: 'Check or configure the PI TOWER (派塔台) panel\'s seven CLI agents (Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code). '
         + 'mode=check (default) reports, per agent, whether it is usable, which executable and working directory the panel will actually use, where that value came from (configured or auto-discovered), and the install command when it is missing. '
         + 'mode=apply writes paths / cwds into the panel\'s own configuration through the profile config editor; it never touches any CLI\'s own configuration files and never installs anything. '
         + 'Applying configuration restarts the panel, so it is refused while an agent turn is running.',
@@ -1588,10 +1801,10 @@ export function apply(ctx, rawConfig = {}) {
       const prompt = String(body.prompt ?? '').trim()
       // L3: every outgoing prompt carries this bot's role and its long-term memory.
       const outgoing = withPersona(cli, prompt, config)
-      if (cli !== 'claude' && cli !== 'codex' && cli !== 'hermes' && cli !== 'pi' && cli !== 'openclaw' && cli !== 'opencode') {
+      if (cli !== 'claude' && cli !== 'codex' && cli !== 'hermes' && cli !== 'pi' && cli !== 'openclaw' && cli !== 'opencode' && cli !== 'mcode') {
         res.statusCode = 400
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: false, error: 'cli must be claude, codex, hermes, pi, openclaw or opencode' }))
+        res.end(JSON.stringify({ ok: false, error: 'cli must be claude, codex, hermes, pi, openclaw, opencode or mcode' }))
         return
       }
       if (!prompt) {
@@ -1605,14 +1818,17 @@ export function apply(ctx, rawConfig = {}) {
           : cli === 'pi' ? config.piPath
             : cli === 'openclaw' ? resolveOpenclawEntry(config)
               : cli === 'opencode' ? config.opencodePath
-                : config.codexPath
+                : cli === 'mcode' ? config.mcodePath
+                  : config.codexPath
       if (!fs.existsSync(exe)) {
         // A global package can lose its files (npm prune, AV quarantine); say how to fix it.
         const fix = cli === 'openclaw'
           ? '；重装：npm i -g openclaw@latest'
           : cli === 'pi'
             ? '；重装：npm i -g --ignore-scripts @earendil-works/pi-coding-agent'
-            : ''
+            : cli === 'mcode'
+              ? `；重装：npm i -g ${AGENTS.find((item) => item.cli === 'mcode')?.npm ?? '@minimax-ai/code'}@latest`
+              : ''
         res.statusCode = 500
         res.setHeader('content-type', 'application/json')
         res.end(JSON.stringify({ ok: false, error: `${cli} CLI not found at ${exe}${fix}` }))
@@ -1682,8 +1898,12 @@ export function apply(ctx, rawConfig = {}) {
       const model = typeof body.model === 'string' ? body.model.trim().slice(0, 120) : ''
       // pi only documents the long flag: `-m` makes it exit 1 with no output
       // (verified 2026-11-28), so it must not share codex's short form.
-      const modelFlag = (cli === 'claude' || cli === 'openclaw' || cli === 'pi') ? '--model' : '-m'
-      const modelArgs = model ? [modelFlag, model] : []
+      const modelFlag = (cli === 'claude' || cli === 'openclaw' || cli === 'pi' || cli === 'mcode') ? '--model' : '-m'
+      // mcode addresses a model as `<provider>/<id>`, so a bare id typed into the
+      // panel's custom box means the built-in MiniMax provider. This only shapes
+      // the flag of THIS run — the panel never writes mcode's own config.
+      const modelValue = cli === 'mcode' && model && !model.includes('/') ? `minimax/${model}` : model
+      const modelArgs = model ? [modelFlag, modelValue] : []
       // Pi has both a global and a China MiniMax provider; a global key would be
       // picked first and rejected, so pin an explicit provider/model unless the
       // user chose one. DeepSeek on vectide is the primary; MiniMax is the spare.
@@ -1715,11 +1935,19 @@ export function apply(ctx, rawConfig = {}) {
               // that is not explicitly denied, which matches the panel's
               // "完全放行" setting.
               ? (permission === 'full' ? ['--auto'] : [])
-              : (permission === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
+              : cli === 'mcode'
+                // mcode's own policy names: smart (its default, and what an
+                // unattended run gets when the panel passes nothing), full =
+                // the panel's "完全放行". `ask` needs a TUI/ACP host and `off` is
+                // deliberately not offered: the panel never maps a permission
+                // level it has not verified.
+                ? (permission === 'full' ? ['--permission', 'full'] : [])
+                : (permission === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
       // Thinking depth, per CLI — each one spells it differently:
       // claude `--effort <low…max>`, pi `--thinking <off…max>`,
       // openclaw `--thinking <off…high>`, hermes `--reasoning <none…ultra>`,
-      // codex `-c model_reasoning_effort="<…>"`, opencode `--variant <…>`.
+      // codex `-c model_reasoning_effort="<…>"`, opencode `--variant <…>`,
+      // mcode `--effort <low…max>`.
       const thinking = typeof body.thinking === 'string' ? body.thinking.trim().slice(0, 12) : ''
       const thinkingArgs = !thinking || thinking === 'default'
         ? []
@@ -1728,7 +1956,8 @@ export function apply(ctx, rawConfig = {}) {
             : cli === 'hermes' ? ['--reasoning', thinking]
               : cli === 'opencode' ? ['--variant', thinking]
                 : cli === 'codex' ? ['-c', `model_reasoning_effort="${thinking}"`]
-                  : []
+                  : cli === 'mcode' && MCODE_EFFORTS.includes(thinking) ? ['--effort', thinking]
+                    : []
       const images = (Array.isArray(body.images) ? body.images.slice(0, 4) : [])
         .map(parseImageData)
       let imageDir
@@ -1782,6 +2011,33 @@ export function apply(ctx, rawConfig = {}) {
         })
       }
       const openclawArgs = ['agent', ...(openclawReady ? [] : ['--local']), '--json', '-m', outgoing, ...modelArgs, ...thinkingArgs, ...(sessionId ? ['--session-id', sessionId] : [])]
+      // mcode exec: one JSON object per line on stdout (`--output-format
+      // stream-json`), `--cwd` is the panel's working directory, and `--session
+      // <id>` runs inside an existing active session (its own `mvs_…` id, which
+      // the panel stores per thread). The prompt goes in on STDIN (`--input -`,
+      // UTF-8) for the same reason as codex/opencode: argv reaches a Windows
+      // child through the ANSI code page and mangles Chinese.
+      // ★ Only `--input -` makes mcode read stdin; without it an unattended run
+      //   never waits for input at all.
+      // ★ Safety caps: `--timeout` / `--max-steps` come from the panel config
+      //   (empty / 0 disables them) and are shape-checked here so a typo can
+      //   never turn into another argv word.
+      const mcodeTimeout = /^\d+[smhd]$/i.test(String(config.mcodeTimeout ?? '').trim())
+        ? String(config.mcodeTimeout).trim()
+        : ''
+      const mcodeMaxSteps = Number(config.mcodeMaxSteps ?? 0) > 0 ? String(Math.floor(Number(config.mcodeMaxSteps))) : ''
+      const mcodeArgs = [
+        'exec',
+        '--output-format', 'stream-json',
+        '--cwd', cwd,
+        ...(sessionId ? ['--session', sessionId] : []),
+        ...modelArgs,
+        ...thinkingArgs,
+        ...permissionArgs,
+        ...(mcodeTimeout ? ['--timeout', mcodeTimeout] : []),
+        ...(mcodeMaxSteps ? ['--max-steps', mcodeMaxSteps] : []),
+        '--input', '-',
+      ]
       const args = cli === 'openclaw'
         ? openclawArgs
         : cli === 'hermes'
@@ -1792,7 +2048,9 @@ export function apply(ctx, rawConfig = {}) {
           // opencode run + JSON events; the message goes on stdin (argv is handed
           // to a native exe through the ANSI code page, which mangles Chinese).
           ? ['run', '--format', 'json', '--thinking', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--session', sessionId] : [])]
-          : cli === 'claude'
+          : cli === 'mcode'
+            ? mcodeArgs
+            : cli === 'claude'
           ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--resume', sessionId] : [])]
           : sessionId
             ? ['exec', 'resume', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', sessionId, '-']
@@ -1817,7 +2075,7 @@ export function apply(ctx, rawConfig = {}) {
         const home = codexHome(config.codexPath)
         if (home) env.CODEX_HOME = home
       }
-      if ((cli === 'codex' || cli === 'openclaw') && !env.MINIMAX_API_KEY) {
+      if ((cli === 'codex' || cli === 'openclaw' || cli === 'mcode') && !env.MINIMAX_API_KEY) {
         const key = minimaxKey(config)
         if (key) env.MINIMAX_API_KEY = key
       }
@@ -1848,22 +2106,35 @@ export function apply(ctx, rawConfig = {}) {
       const shimTarget = piRunnable || openclawRunnable ? null : resolveShim(exe)
       const shimIsScript = Boolean(shimTarget) && !/\.exe$/i.test(shimTarget)
       const nodeRunnable = piRunnable || openclawRunnable || shimIsScript
-      const spawnExe = nodeRunnable ? process.execPath : (shimTarget || exe)
+      // ★ mcode is the one case where the host's Node is NOT enough: its package
+      // carries a native module built against the Node that installed it, and
+      // Electron-as-node refuses to load it ("compiled against a different
+      // Node.js version … NODE_MODULE_VERSION"). Verified 2026-12-05: the same
+      // `mcode exec` fails under Electron-as-node and succeeds under a real
+      // node.exe. So its JavaScript entry runs under the real node.exe the
+      // terminal tab already uses (PATH first, never a hard-coded machine path).
+      const mcodeEntry = cli === 'mcode' && shimIsScript ? shimTarget : ''
+      const mcodeRunnable = Boolean(mcodeEntry)
+      const spawnExe = mcodeRunnable ? nodeForPty() : nodeRunnable ? process.execPath : (shimTarget || exe)
       const spawnArgs = piRunnable ? [piEntry, ...args]
         // `exe` is the *resolved* entry (it may have fallen back to the npm
         // global dir when the dedicated prefix was emptied again); spawning the
         // configured path here instead was a module-not-found waiting to happen.
         : openclawRunnable ? [exe, ...args]
-          : shimIsScript ? [shimTarget, ...args]
-            : args
-      const spawnEnv = nodeRunnable ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
+          : mcodeRunnable ? [mcodeEntry, ...args]
+            : shimIsScript ? [shimTarget, ...args]
+              : args
+      // ELECTRON_RUN_AS_NODE only means something to the Electron binary itself;
+      // a real node.exe gets the environment untouched.
+      const spawnEnv = nodeRunnable && !mcodeRunnable ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
       // Pi must not see a global MiniMax key: it would win over the CN provider.
       if (cli === 'pi' && spawnEnv.MINIMAX_API_KEY) delete spawnEnv.MINIMAX_API_KEY
       const codexStdin = args.includes('-') && args[args.length - 1] === '-'
       const opencodeStdin = cli === 'opencode'
+      const mcodeStdin = cli === 'mcode'
       const child = spawn(spawnExe, spawnArgs, {
         cwd, env: spawnEnv, windowsHide: true,
-        stdio: [claudeInput || codexStdin || opencodeStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        stdio: [claudeInput || codexStdin || opencodeStdin || mcodeStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })
       child.panelStartedAt = Date.now()
       LIVE_CHILDREN.add(child)
@@ -1916,6 +2187,13 @@ export function apply(ctx, rawConfig = {}) {
           child.stdin.write(withHistory(outgoing, body.history, config.maxHistoryChars), 'utf8')
           child.stdin.end()
         } catch { /* the CLI may have exited already */ }
+      } else if (mcodeStdin) {
+        // mcode resumes natively by session id, so the prompt is the bare
+        // message — replaying the transcript would duplicate what it already has.
+        try {
+          child.stdin.write(outgoing, 'utf8')
+          child.stdin.end()
+        } catch { /* the CLI may have exited already */ }
       }
 
       let buffer = ''
@@ -1949,8 +2227,21 @@ export function apply(ctx, rawConfig = {}) {
       const disarmIdle = () => clearTimeout(idleTimer)
       armIdle()
 
+      // mcode's stream-json is dispatched on `type` only (unknown types are
+      // ignored), so it lives in its own parser instead of the shared branch
+      // chain below — see createMcodeParser.
+      const mcodeParser = cli === 'mcode' ? createMcodeParser(send, sendSession) : null
+
       /** Turn one JSON line into panel events. */
       const handleLine = (line) => {
+        if (mcodeParser) {
+          // `exec.completed` is the run's own verdict: from then on the panel
+          // treats the turn as "the CLI reported a result" (the exit code is
+          // still checked on close). The parser does its own JSON parsing, so
+          // it sees every line — including ones that are not JSON at all.
+          if (mcodeParser.line(line)) sawResult = true
+          return
+        }
         const text = line.trim()
         if (!text.startsWith('{')) return
         let event
@@ -2194,6 +2485,9 @@ export function apply(ctx, rawConfig = {}) {
         cleanupImages()
         release()
         if (buffer.trim()) handleLine(buffer)
+        // A message that only ever streamed deltas (the run was cut off before
+        // its `item.completed`) still has to reach the bubble.
+        mcodeParser?.flush()
         if (cli === 'openclaw' && rawOut.trim()) {
           try {
             const payload = JSON.parse(rawOut)
@@ -2510,7 +2804,7 @@ const TERM_GEOM = { value: null, recent: [] }
           })
         }
         const hint = !exists
-          ? `没装或路径不对（${file || '未配置'}）。安装：${item.install}`
+          ? `没装或路径不对（${file || '未配置'}）。安装：${item.install}${item.node ? `（需要 Node ${item.node}）` : ''}`
           : item.source === 'discovered'
             ? `已自动找到：${file}`
             : item.cwdSource === 'agent' || item.cwdSource === 'shared'
@@ -2522,6 +2816,9 @@ const TERM_GEOM = { value: null, recent: [] }
           path: file,
           cwd: item.cwd,
           install: item.install,
+          // Some CLIs only start under a matching Node (mcode's own engines
+          // field): reported as-is, the panel never installs or changes Node.
+          node: item.node ?? null,
           configured: item.configured,
           source: item.source,
           cwdSource: item.cwdSource,
@@ -2711,6 +3008,7 @@ const TERM_GEOM = { value: null, recent: [] }
       let note = ''
       try {
         if (cli === 'claude') sessions = listClaudeSessions(cwd)
+        else if (cli === 'mcode') note = 'mcode 的会话由它自己管理（面板不读它的数据目录），面板用自己记录的历史续聊'
         else note = 'codex 不在磁盘上保存可列出的历史，面板用自己记录的历史续聊'
       } catch (error) {
         note = `read history failed: ${error.message}`
@@ -2729,7 +3027,7 @@ const TERM_GEOM = { value: null, recent: [] }
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = String(url.searchParams.get('cli') ?? '')
-      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' ? raw : 'claude'
+      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' ? raw : 'claude'
       const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'icons', `${cli}.png`)
       let bytes
       try { bytes = fs.readFileSync(file) } catch {
@@ -2751,7 +3049,7 @@ const TERM_GEOM = { value: null, recent: [] }
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = url.searchParams.get('cli')
-      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' ? raw : 'claude'
+      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' ? raw : 'claude'
       const cwd = resolveCwd(config, cli, url.searchParams.get('cwd'))
       res.statusCode = 200
       res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -2778,7 +3076,7 @@ const TERM_GEOM = { value: null, recent: [] }
         const body = await readBody(req)
         // Never coerce: an unknown cli used to fall back to 'claude', which wrote
         // Claude's settings.json for whoever asked.
-        const cli = ['claude', 'codex', 'hermes', 'pi', 'openclaw', 'opencode'].includes(body.cli) ? body.cli : null
+        const cli = ['claude', 'codex', 'hermes', 'pi', 'openclaw', 'opencode', 'mcode'].includes(body.cli) ? body.cli : null
         if (!cli) {
           res.statusCode = 400
           res.end(JSON.stringify({ ok: false, error: `unknown cli: ${String(body.cli ?? '')}` }))
@@ -3168,6 +3466,21 @@ const TERM_GEOM = { value: null, recent: [] }
       res.end(JSON.stringify({ ok: true }))
     },
   }), 'ai-panel: pty close')
+
+  // 交付产物（只读）：/dsh-ai-panel/file、/dsh-ai-panel/artifacts、/dsh-ai-panel/open。
+  // 允许的根 = 各家的工作目录；没配工作目录时的兜底若是整个用户主目录则不放行
+  // （那会把范围放到最大），其余由 artifacts.js 自己按白名单与敏感名再筛一遍。
+  registerArtifactRoutes(ctx, {
+    getRoots: () => {
+      const home = path.resolve(os.homedir())
+      const roots = new Set()
+      for (const agent of AGENTS) {
+        const root = resolveCwd(config, agent.cli)
+        if (root && path.resolve(root) !== home) roots.add(root)
+      }
+      return [...roots]
+    },
+  })
 
   log(`ready: ${config.claudePath} / ${config.codexPath}`)
 }

@@ -1,13 +1,13 @@
 ---
 name: pi-tower
-description: "Use when 用户要安装、配置、自检或使用派塔台（PI TOWER）面板 —— 在一个界面里调用 Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode 六个 CLI agent。含：从零装机（装 CLI、配 API key 与模型、验证）、路径与工作目录怎么配、面板各功能怎么用、常见报错怎么修。Windows 版。"
-version: 1.72.0
+description: "Use when 用户要安装、配置、自检或使用派塔台（PI TOWER）面板 —— 在一个界面里调用 Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code 七个 CLI agent。含：从零装机（装 CLI、配 API key 与模型、验证）、路径与工作目录怎么配、面板各功能怎么用、常见报错怎么修。Windows 版。"
+version: 1.73.0
 ---
 
 # 派塔台（PI TOWER）· Windows 装机与使用手册
 
-派塔台是 DSH 的一个插件：在左侧栏给六个 CLI agent 各一个入口，统一对话、终端、审批、体检与自动任务。
-它**不自研 agent 能力** —— 六家 CLI 各自怎么干活、怎么记记忆，都归它们自己。
+派塔台是 DSH 的一个插件：在左侧栏给七个 CLI agent 各一个入口，统一对话、终端、审批、体检与自动任务。
+它**不自研 agent 能力** —— 各家 CLI 怎么干活、怎么记记忆，都归它们自己。
 
 ## 用户要提供什么（★ 只有这些）
 
@@ -16,6 +16,7 @@ version: 1.72.0
 | 1 | **一个 API key** | 哪家的都行（Anthropic / OpenAI / DeepSeek / MiniMax / 通义 / 智谱 / 硅基流动 / OpenRouter / 自建中转 …） |
 | 2 | 非常见厂商时：**服务地址（base URL）+ 模型名** | 不确定就问，**不要瞎猜 base URL** |
 | 3 | 一句同意 | 允许你代跑安装命令、允许你写各家的配置文件 |
+| 4 | （只有用 MiniMax Code 且走托管登录时）**他自己跑一次 `mcode login --region cn`** | 登录要浏览器和账号，只能由用户自己做；走 key 方式就不需要这一条（见 3.2） |
 
 用户的基础：**Windows 10/11 上装好 DSH 并能正常对话**，再装派塔台插件（这份技能随插件自动装到 `%USERPROFILE%\.dsh\skills\pi-tower\SKILL.md`）。
 要代理才能连的服务：**让用户自己配好代理**（面板不代配）。
@@ -53,6 +54,7 @@ version: 1.72.0
 | OpenClaw | `npm.cmd i -g openclaw@latest` | 网关型产品，面板会自己把网关拉起来 |
 | OpenCode | `npm.cmd i -g --allow-scripts=opencode-ai opencode-ai@latest` | |
 | Hermes | `pipx install hermes-agent` | ★ PyPI 上的版本偏旧；官方安装器装到 `%LOCALAPPDATA%\hermes\bin`（面板会自动找到），或 git 检出后用自带 `hermes update` |
+| MiniMax Code（`mcode`） | `npm.cmd i -g @minimax-ai/code@latest --registry=https://registry.npmjs.org/ --ignore-scripts=false --include=optional --allow-scripts=@minimax-ai/code,better-sqlite3` | ★ **Node 版本有硬要求**：`>=22.19 <23 \|\| >=24 <27`（它 `package.json` 的 `engines.node`），版本不对它起不来；`--allow-scripts` 不能省（包里有原生模块 `better-sqlite3`，不装脚本就没有） |
 
 Windows 注意事项：
 
@@ -61,6 +63,7 @@ Windows 注意事项：
 - 装完 **PATH 变了要重启 DSH** 才看得到（`%APPDATA%\npm` 一般本来就在 PATH 里，那就只需再 check 一次）。
 - pipx 装的 Hermes 在 `%USERPROFILE%\.local\bin`，要 `pipx ensurepath` **并重启 DSH**。
 - **绝不要**用 npm 上的 `hermes-agent` 包（那是第三方非官方桥接包）。
+- mcode 装完是 npm 的 `mcode.cmd` shim（真入口是包里的 `cli.js`）：面板会自己解析出入口，**并且必须用真 `node.exe` 起**（它包里的原生模块是按安装时的 Node 编译的，Electron 自带的 node 模式会报 `NODE_MODULE_VERSION` 不匹配）。这一条面板已经处理，你不用管；只是别把 mcode 装到 Node 版本不满足的机器上。
 
 ---
 
@@ -72,7 +75,7 @@ Windows 注意事项：
 2. **key 本身**（**不要在回复里回显**）。
 3. 非常见厂商：**base URL** 和 **模型名**。
 
-**key 是哪家的，就配到能接那家的 CLI 上** —— 一家 key 不一定六家都能用；用不了的那几家如实告诉用户「这家要另一家的 key」。
+**key 是哪家的，就配到能接那家的 CLI 上** —— 一家 key 不一定各家都能用；用不了的那几家如实告诉用户「这家要另一家的 key」。
 
 ### 3.1 key 放哪里
 
@@ -81,7 +84,7 @@ Windows 注意事项：
 | 变量名 | 面板注入给 | 面板从哪读（按这个顺序） |
 |---|---|---|
 | `VECTIDE_API_KEY` | codex / pi / opencode | DSH 凭据库 `%USERPROFILE%\.dsh\.credentials.yaml` 里 `refs:` 下的 `VECTIDE_API_KEY:`（**优先**）→ 同名环境变量 |
-| `MINIMAX_API_KEY` | codex / openclaw | 同名环境变量（**优先**）→ `%USERPROFILE%\.mmx\config.json` 的 `api_key` |
+| `MINIMAX_API_KEY` | codex / openclaw / **mcode** | 同名环境变量（**优先**）→ `%USERPROFILE%\.mmx\config.json` 的 `api_key` |
 | `MINIMAX_CN_API_KEY` | pi | 面板自己从上面的 MiniMax key 填（并把 pi 环境里的 `MINIMAX_API_KEY` 删掉，免得选错端点） |
 
 - 写环境变量：`setx VECTIDE_API_KEY "<key>"`（用户级）→ **必须重启 DSH 才生效**。
@@ -211,25 +214,46 @@ openclaw config validate                                    # 写完校验
 - 验证：`hermes status`。
 - 面板**不改** hermes 的任何文件（只在配置了 `hermesHome` 时传 `HERMES_HOME`）。
 
+#### MiniMax Code（`mcode`）★ 用它自带的命令，别手写它的配置
+
+它的数据目录是 `%USERPROFILE%\.minimax`（桌面版与 CLI 共用），默认模型在其中的 `config.yaml` 的 `defaultModel:` 一行。
+
+- **key 两种方式（都非交互）**：
+  1. **托管登录（推荐）**：`mcode login --region cn`（或 `--region global`；加 `--no-browser` 不自动开浏览器）。登录后与桌面版共用账号。
+  2. **API key**：`mcode provider use api-key` 切到 key 来源，再 `mcode provider set-minimax-key --api-key-env MINIMAX_API_KEY`（**只接受环境变量名，不接受在命令行直接给明文 key** —— 这点很好，照做）。面板本来就会把 `MINIMAX_API_KEY` 作为环境变量传给 mcode，所以 `setx MINIMAX_API_KEY "<key>"` + 重启 DSH 即可。
+- **看现状**：`mcode provider list`（`--json` 给机器读）；`mcode --version`。
+- **自定义 provider**（接别家服务时）：
+  `mcode provider add --name <名> --base-url <url> --api-format anthropic-messages|openai-completions|openai-responses|google-generative-ai --model <id>`（`--model` 可重复）`--api-key-env <环境变量名> --context-limit <n> --output-limit <n> [--support-image] [--use]`。
+- **选模型**：
+  - **只对某一次运行**：`mcode exec --model minimax/<id> "…"`（面板里选了模型就是这么传的，**只对本次运行生效**）。
+  - **改它的默认模型**：改 `%USERPROFILE%\.minimax\config.yaml` 里的 `defaultModel:` 一行。★ 规矩同其它家：**先把要改的那一行给用户看 → 得到同意 → 先备份（`copy <文件> <文件>.bak`）→ 再改**。★ **那个文件里有一行 `apiKey:` —— 绝对不要打印该文件的全部内容，也不要把它贴进对话 / 日志 / 台账**；只读你要改的那一行、只写那一行。
+- **验证判据**（面板与手动都一样）：`mcode exec --output-format json --cwd <目录> "只回复两个字：收到"` → 退出码 0 + `status === "succeeded"` + `output` 有正文（**不要只看 usage**）。续接：`mcode exec --cwd <目录> --session <上一次的 sessionId> --output-format stream-json "…"` → 流里出现 `session.resumed`，且模型答得出上一轮的内容；`sessionId` 形如 `mvs_<32 hex>`。
+- **面板不改 mcode 的任何文件**：面板既不读也不写 `%USERPROFILE%\.minimax`；它的「设为默认」是灰的。
+- **常见报错**：
+  - `was compiled against a different Node.js version … NODE_MODULE_VERSION` → 用**真 `node.exe`** 跑（面板已经这么做）；手动跑时别用 Electron 自带的 node 模式。
+  - `does not support reasoning effort selection` → 这个模型不支持 `--effort`，去掉它（或换模型）。
+  - `--permission ask requires an interactive host` → 无人值守只能用 `smart` / `full` / `off`；`ask` 只在 TUI / ACP 里可用。
+  - 起不来 / 报 Node 版本 → 它要求 `>=22.19 <23 || >=24 <27`。
+
 ### 3.3 面板的「设为默认」只支持 claude / codex
 
-输入框上方那排里的「设为默认」只对 claude、codex 有效（面板只写这两家的模型行，并先备份）。pi / opencode / openclaw / hermes 的按钮是灰的 —— 按 3.2 里各自的做法改。
+输入框上方那排里的「设为默认」只对 claude、codex 有效（面板只写这两家的模型行，并先备份）。pi / opencode / openclaw / hermes / mcode 的按钮是灰的 —— 按 3.2 里各自的做法改。
 
 ---
 
 ## 第 4 步：验证
 
 1. 再跑一次 `ai_panel_setup`（`mode: "check"`）：装的那几家应当 ✔，「可执行文件」是真实存在的路径。
-2. 在面板里对每家发一句「你好，回复 ok」—— **看有没有正文回来**（各家输出格式不同：claude 给 `result`，codex / pi / openclaw 只给 `usage`，hermes 给 `text`+`done`；**有正文 + 正常结束 + 无 error 就算过**）。
+2. 在面板里对每家发一句「你好，回复 ok」—— **看有没有正文回来**（各家输出格式不同：claude 给 `result`，codex / pi / openclaw 只给 `usage`，hermes 给 `text`+`done`，mcode 给 `item.completed` 的正文 + `exec.completed`；**有正文 + 正常结束 + 无 error 就算过**）。
 3. 有一家不过 → 对照下面「常见问题」。
 
 ---
 
 ## 第 5 步：告诉用户怎么用（讲人话）
 
-- **左侧栏六个图标** = 六家 agent；点头部「总览」看六张卡（能不能用 + 擅长什么）。
+- **左侧栏七个图标** = 七个 agent；点头部「总览」看每家一张卡（能不能用 + 擅长什么）。
 - **空状态的三张示例卡**可以点，点一下就把提示词填进输入框；输入框上方的**起手式**（解释代码 / 修报错 / 写脚本 / 总结文件）同理。
-- **右上角**：体检（看六家状态与失败原因）、收起、导出、终端、高级设置（右栏默认收起）、新对话。
+- **右上角**：体检（看各家状态与失败原因）、收起、导出、终端、高级设置（右栏默认收起）、新对话。
 - **右侧一列横杠** = 提问刻度，一次提问一根，点一下跳到那一轮。
 - **终端页签**是各家自己的 TUI：回看 / 复制 / 同步到对话。
 - **自动任务**（`/bots`）让某个 agent 按间隔或目录变化自己干活。
@@ -264,15 +288,18 @@ openclaw config validate                                    # 写完校验
 | claude 改了用户级 settings.json 却没生效 | 工作目录里有 `.claude\settings.json` 盖着它 —— 改项目级那份 |
 | openclaw 网关起不来 | `openclaw doctor`；不要手改 `gateway` 段（面板会自动退回 `--local`） |
 | 终端页签进不去 | 面板自己会找真正的 `node.exe`，一般不用管；仍不行就重启 DSH |
-| 「设为默认」是灰的 | 这家（pi / opencode / openclaw / hermes）由它自己的命令改，见 3.2 |
+| 「设为默认」是灰的 | 这家（pi / opencode / openclaw / hermes / mcode）由它自己的命令改，见 3.2 |
+| mcode 报 `NODE_MODULE_VERSION` 不匹配 | 用真 `node.exe` 跑（面板已经这么做）；手动跑别用 Electron 自带的 node 模式 |
+| mcode 报 `does not support reasoning effort selection` | 这个模型不支持 `--effort`：去掉思考档或换模型 |
+| mcode 报 `--permission ask requires an interactive host` | 无人值守只能用 `smart` / `full` / `off`；`ask` 只在 TUI / ACP 里可用 |
 
 ---
 
 ## 边界（别越线）
 
-1. **不写任何一家的记忆库** —— 面板与本技能都只读探测、如实报告。
+1. **不写任何一家的记忆库** —— 面板与本技能都只读探测、如实报告。mcode 的数据目录 `%USERPROFILE%\.minimax` 面板**既不读也不写**。
 2. **不替用户申请账号**；面板自己只**读** key（DSH 凭据库 / 环境变量 / `~/.mmx/config.json`），**从不写**密钥文件；它唯一会写的别家文件，是 claude 的 `settings.json` 与 codex 的 `config.toml` 里的**模型行**（仅当用户点「设为默认」，且先备份）。你代写各家配置时：先给用户看、得到同意、已存在的文件先备份、key 不回显、不写进代码 / git / 对话 / 台账。
 3. **不代跑未经用户同意的安装命令**。
 4. 面板不判断对错、不替 agent 做决定 —— 它只负责把任务交给 CLI 并把过程呈现出来。
 5. 面板给 Claude 传的拒绝清单是**运行时在本机生成**的 `%USERPROFILE%\.dsh\ai-panel-guardrails.claude.json`：只用来拒绝 Claude 读用户自己的凭据文件，不改 Claude 的任何配置。
-6. **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 六家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
+6. **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 各家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。

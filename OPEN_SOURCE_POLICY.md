@@ -18,7 +18,7 @@ PI TOWER（派塔台）**完全开源**：全部源码公开，没有功能保�
 4. **标明是修改版**：修改版对外发布时，请在名称或说明的显眼位置写明这是修改版
    （例如「派塔台 · XXX 版」或「基于派塔台」），让用户能分清哪个是原版。
 5. **不要暗示官方背书**：本项目是 DeepSeek Harness 的**第三方插件**，不是 DeepSeek 官方出品；
-   也不代表 Anthropic、OpenAI、Nous Research 等任何一家 CLI 厂商的认可。
+   也不代表 Anthropic、OpenAI、Nous Research、MiniMax 等任何一家 CLI 厂商的认可。
    你的修改版同样不得暗示上述任何一方的背书、合作或授权。
 
 说明：第 1 条是 MIT 许可本身的法律要求；第 2–5 条是本项目附加的署名与防混淆约定，
@@ -28,7 +28,7 @@ PI TOWER（派塔台）**完全开源**：全部源码公开，没有功能保�
 
 - 「派塔台」「PI TOWER」是本项目的名称；「DeepSeek Harness」「DSH」是 DeepSeek 的商标，
   本项目仅在描述中如实说明「基于 / 兼容 DeepSeek Harness」，不使用其官方品牌素材。
-- 六个被接入的命令行工具（Claude Code、Codex、Hermes、Pi、OpenClaw、OpenCode）的名称与图标
+- 七个被接入的命令行工具（Claude Code、Codex、Hermes、Pi、OpenClaw、OpenCode、MiniMax Code）的名称与图标
   归各自权利人所有，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 4. 无担保

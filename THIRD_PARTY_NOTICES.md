@@ -23,8 +23,8 @@ MIT 许可要求在再分发时保留版权与许可声明；上述文件经过�
 
 ## 3. 图标与名称
 
-`icons/` 下的六个图标（`claude.png`、`codex.png`、`hermes.png`、`openclaw.png`、`opencode.png`、`pi.png`）
-是各命令行工具厂商的官方标识图形，取自对应 CLI 的官方安装目录，仅用于在界面上标识「这一行是哪个工具」。
+`icons/` 下的七个图标（`claude.png`、`codex.png`、`hermes.png`、`mcode.png`、`openclaw.png`、`opencode.png`、`pi.png`）
+是各命令行工具厂商的官方标识图形，仅用于在界面上标识「这一行是哪个工具」。
 
 - Claude Code — Anthropic
 - Codex — OpenAI
@@ -32,6 +32,7 @@ MIT 许可要求在再分发时保留版权与许可声明；上述文件经过�
 - Pi — 其各自权利人
 - OpenClaw — 其各自权利人
 - OpenCode — 其各自权利人
+- MiniMax Code — MiniMax（`mcode.png` 由项目维护者提供，为 MiniMax Code 的官方标识图形）
 
 这些名称与图形均为各自权利人的商标或受版权保护的材料。本项目与上述厂商**无关联**，
 未获其授权或背书，也不代表它们对本项目的认可。若权利人认为此处的使用不当，请提 issue，我们会配合调整。
