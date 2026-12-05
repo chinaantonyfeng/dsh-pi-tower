@@ -493,6 +493,31 @@ function killTree(child) {
 const LIVE_CHILDREN = new Set()
 const BUSY_CLI = new Map()
 /**
+ * Which working directory each MiniMax Code session was created under.
+ *
+ * mcode validates a resumed session against `--cwd` and kills the whole turn
+ * ("Session workspace does not match --cwd: mvs_…") when the directory changed,
+ * and it refuses an archived session just as hard. The panel stores the session
+ * id per thread, so it has to know where that session was born before it passes
+ * `--session`. Kept in memory only: a session from before a restart simply
+ * takes the "it refused, start fresh" path in the chat route.
+ */
+const MCODE_SESSION_CWD = new Map()
+const MCODE_STALE_SESSION = /Session workspace does not match --cwd|Session is archived|Sub-agent Sessions are internal/i
+/** mcode compares resolved paths, case-insensitively on Windows. */
+function samePath(left, right) {
+  const a = path.resolve(String(left ?? ''))
+  const b = path.resolve(String(right ?? ''))
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+function rememberMcodeSession(id, cwd) {
+  const value = String(id ?? '').trim()
+  if (!value) return
+  MCODE_SESSION_CWD.delete(value)
+  MCODE_SESSION_CWD.set(value, String(cwd ?? ''))
+  while (MCODE_SESSION_CWD.size > 400) MCODE_SESSION_CWD.delete(MCODE_SESSION_CWD.keys().next().value)
+}
+/**
  * Which memory backends each agent already brings. The panel must NOT invent a
  * second memory: every CLI here ships its own (an MCP memory server, a
  * database, a knowledge graph), so the panel only reports what is there and
@@ -934,6 +959,9 @@ function friendlyCliFailure(text) {
   }
   if (/Another OpenClaw process is using your data/i.test(raw)) {
     return 'openclaw 的数据目录正被另一个 openclaw 进程占着——它的状态库同一时间只允许一个进程用。多半是上一轮还没真正退出：等它结束再发，或到任务管理器里结束残留的 openclaw（DeepSeek Harness.exe）进程。'
+  }
+  if (MCODE_STALE_SESSION.test(raw)) {
+    return 'MiniMax Code 这条会话已经接不上了（工作目录换过，或它把这条会话归档了）。面板已清掉这条会话的记录，再发一次就会新开一条——面板里的历史都在。'
   }
   return ''
 }
@@ -1893,6 +1921,19 @@ export function apply(ctx, rawConfig = {}) {
       // instead of answering, and a "hi" takes minutes. A fresh session id per
       // panel thread keeps turns cheap and threads independent.
       const sessionId = requestedSession ?? (cli === 'openclaw' ? randomUUID() : undefined)
+      // mcode refuses to resume a session under a different `--cwd` and refuses
+      // an archived one; both fail the turn at invocation, before any work. The
+      // panel knows which directory each mcode session was born in, so when that
+      // directory changed it starts a fresh session instead of dying.
+      let mcodeSession = sessionId
+      let mcodeFreshNote = ''
+      if (cli === 'mcode' && sessionId) {
+        const born = MCODE_SESSION_CWD.get(sessionId)
+        if (born && !samePath(born, cwd)) {
+          mcodeSession = undefined
+          mcodeFreshNote = '工作目录换过了，MiniMax Code 那边接不上这条旧会话——已新开一条会话继续，并把这段对话带过去（之前的内容都还在面板里）。'
+        }
+      }
       // Optional per-send model override; empty keeps the CLI's own default.
       // claude documents only the long flag, codex documents -m/--model.
       const model = typeof body.model === 'string' ? body.model.trim().slice(0, 120) : ''
@@ -1988,6 +2029,14 @@ export function apply(ctx, rawConfig = {}) {
       // prompt is only the fallback when a panel thread has no id yet.
       // Hermes is a third shape: one-shot chat on stdout, session id on stderr.
       const hermesImageArgs = cli === 'hermes' && imageFiles.length ? ['--image', imageFiles[0]] : []
+      // mcode attaches files with a repeatable `--file <path>` (0.8.2: up to 20
+      // files, 100 MB in total; the extension picks the mime, so the panel's
+      // png/jpg/webp/gif arrive as `type: "image"`). Without it the pictures were
+      // written to a temp dir and then silently dropped while the bubble still
+      // showed them.
+      const mcodeFileArgs = cli === 'mcode' && imageFiles.length
+        ? imageFiles.flatMap((file) => ['--file', file])
+        : []
       // Pi: print mode with a JSON event stream; it resumes by its own session id.
       const piEntry = cli === 'pi'
         ? path.join(path.dirname(config.piPath), 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js')
@@ -2022,7 +2071,12 @@ export function apply(ctx, rawConfig = {}) {
       // ★ Safety caps: `--timeout` / `--max-steps` come from the panel config
       //   (empty / 0 disables them) and are shape-checked here so a typo can
       //   never turn into another argv word.
-      const mcodeTimeout = /^\d+[smhd]$/i.test(String(config.mcodeTimeout ?? '').trim())
+      // ★ The unit set must match mcode's own parser (0.8.2): `^(\d+)(ms|s|m|h)?$`,
+      //   where a missing unit counts as *milliseconds*. `1d` is rejected outright
+      //   ("--timeout must be a positive duration such as 500ms, 30s, or 2m") and
+      //   used to kill the whole turn, while `500ms` was dropped silently. A unit
+      //   is required here so `30` can never become a 30 ms timeout.
+      const mcodeTimeout = /^\d+(ms|[smh])$/i.test(String(config.mcodeTimeout ?? '').trim())
         ? String(config.mcodeTimeout).trim()
         : ''
       const mcodeMaxSteps = Number(config.mcodeMaxSteps ?? 0) > 0 ? String(Math.floor(Number(config.mcodeMaxSteps))) : ''
@@ -2030,12 +2084,13 @@ export function apply(ctx, rawConfig = {}) {
         'exec',
         '--output-format', 'stream-json',
         '--cwd', cwd,
-        ...(sessionId ? ['--session', sessionId] : []),
+        ...(mcodeSession ? ['--session', mcodeSession] : []),
         ...modelArgs,
         ...thinkingArgs,
         ...permissionArgs,
         ...(mcodeTimeout ? ['--timeout', mcodeTimeout] : []),
         ...(mcodeMaxSteps ? ['--max-steps', mcodeMaxSteps] : []),
+        ...mcodeFileArgs,
         '--input', '-',
       ]
       const args = cli === 'openclaw'
@@ -2132,6 +2187,7 @@ export function apply(ctx, rawConfig = {}) {
       const codexStdin = args.includes('-') && args[args.length - 1] === '-'
       const opencodeStdin = cli === 'opencode'
       const mcodeStdin = cli === 'mcode'
+      if (mcodeFreshNote) send({ kind: 'notice', text: mcodeFreshNote })
       const child = spawn(spawnExe, spawnArgs, {
         cwd, env: spawnEnv, windowsHide: true,
         stdio: [claudeInput || codexStdin || opencodeStdin || mcodeStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
@@ -2190,14 +2246,20 @@ export function apply(ctx, rawConfig = {}) {
       } else if (mcodeStdin) {
         // mcode resumes natively by session id, so the prompt is the bare
         // message — replaying the transcript would duplicate what it already has.
+        // Only when the panel had to drop a stale session id does it replay, so
+        // the thread keeps its context inside the fresh session.
+        const text = mcodeSession ? outgoing : withHistory(outgoing, body.history, config.maxHistoryChars)
         try {
-          child.stdin.write(outgoing, 'utf8')
+          child.stdin.write(text, 'utf8')
           child.stdin.end()
         } catch { /* the CLI may have exited already */ }
       }
 
       let buffer = ''
       let rawOut = ''
+      // mcode reports an invocation refusal on one stream or the other depending
+      // on where it failed; keep a tail of stdout too so the reason is never lost.
+      let mcodeRaw = ''
       let sawResult = false
       let stderrTail = ''
 
@@ -2213,6 +2275,7 @@ export function apply(ctx, rawConfig = {}) {
         const value = String(id ?? '').trim()
         if (!value || value === lastSession) return
         lastSession = value
+        if (cli === 'mcode') rememberMcodeSession(value, cwd)
         send({ kind: 'session', id: value })
       }
       let idleTimer
@@ -2453,6 +2516,7 @@ export function apply(ctx, rawConfig = {}) {
           rawOut = (rawOut + chunk).slice(-1_000_000)
           return
         }
+        if (cli === 'mcode') mcodeRaw = (mcodeRaw + chunk).slice(-4_000)
         buffer += chunk
         let index
         while ((index = buffer.indexOf('\n')) >= 0) {
@@ -2524,13 +2588,22 @@ export function apply(ctx, rawConfig = {}) {
             send({ kind: 'diff', path: change.path, patch: change.patch })
           }
         }
-        const noisy = stderrTail
+        const failureText = cli === 'mcode' ? `${stderrTail}\n${mcodeRaw}` : stderrTail
+        // A session mcode can no longer resume must not stay in the thread: the
+        // next send would fail exactly the same way.
+        if (cli === 'mcode' && sessionId && MCODE_STALE_SESSION.test(failureText)) {
+          MCODE_SESSION_CWD.delete(sessionId)
+          // An empty id tells the client to forget this thread's session id.
+          send({ kind: 'session', id: '' })
+        }
+        const noisy = failureText
           .split(/\r?\n/)
           .filter((line) => line.trim() && !/unrecognized_model|preferred_auth_method/.test(line))
           .slice(-5)
+          .map((line) => (cli === 'mcode' ? line.slice(0, 300) : line))
           .join('\n')
         if (code !== 0 && !sawResult) {
-          const friendly = friendlyCliFailure(stderrTail) || friendlyCliFailure(rawOut)
+          const friendly = friendlyCliFailure(failureText) || friendlyCliFailure(rawOut)
           stat.lastError = String(friendly || `exit ${code}`).slice(0, 160)
           // A bare "exit 1" with no stderr is almost never the CLI's own verdict:
           // it is what a killed child looks like (plugin reload, Stop, taskkill).

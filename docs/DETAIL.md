@@ -34,7 +34,9 @@
   - `turn.completed` 给 usage，`exec.completed` 是结束判据：**有 `output` 正文 + `status === "succeeded"` + 退出码 0**（面板不只看 usage）。
   - 续接：把上一轮的 `sessionId`（形如 `mvs_<32 hex>`）存进面板自己的会话记录，下一轮传 `--session <id>`；流里会出现 `session.resumed`。
 - **提示词走 stdin**（`--input -`，UTF-8）：Windows 把 argv 交给子进程时走 ANSI 代码页，中文会被转坏；而且**只有显式 `-` 才读 stdin**，不带它时无人值守的运行不会卡住等输入。
-- **安全上限**：`--timeout`（默认 `30m`，配置键 `mcodeTimeout`，留空 = 关）与 `--max-steps`（默认 `100`，配置键 `mcodeMaxSteps`，`0` = 关）。两者都做形状校验，写错不会变成另一个 argv 词。
+- **安全上限**：`--timeout`（默认 `30m`，配置键 `mcodeTimeout`，留空 = 关）与 `--max-steps`（默认 `100`，配置键 `mcodeMaxSteps`，`0` = 关）。两者都做形状校验，写错不会变成另一个 argv 词。★ 超时的单位只放行 `ms` / `s` / `m` / `h`（与 mcode 自己的解析一致）：`1d` 会被它直接拒绝、`500ms` 现在能生效；**不带单位的数字一律不传**（mcode 会把它当毫秒，`30` 就成了 30 毫秒）。
+- **图片 / 视频抽帧**：`--file <路径>`（可重复；mcode 0.8.2 上限 20 个 / 100 MB，按扩展名识别，`.png/.jpg/.webp/.gif` 归为图片）。★ 面板只保证**文件送到了**；模型自己看不看得见图由模型决定（纯文本模型需要它自己有识图工具）。
+- **换工作目录 / 会话被归档**：mcode 不允许把一条会话接到另一个 `--cwd` 上（`Session workspace does not match --cwd`），会话被它归档同样接不上，两种都会让整轮在启动阶段就失败。面板记着每条 mcode 会话是在哪个目录开的：**目录换了就自动新开一条会话并把这段对话带过去**；它明确拒绝时，面板清掉这条会话的记录、说人话，重发一次即可（面板里的历史都在）。
 - **模型**：默认**不传 `--model`**（用 mcode 自己的默认模型，它由它自己的配置文件决定）；面板里选了模型才传 `--model minimax/<id>`，**只对本次运行生效，面板不写它的配置**。思考档映射到 `--effort`（`low/medium/high/xhigh/max`；模型不支持时 CLI 自己会给出明确报错）。
 - **权限**：`--permission` 只映射两档 —— 默认不传（用 mcode 自己的 `smart`）、面板「全部放行」→ `full`。`ask` 需要 TUI/ACP 宿主，`off` 的语义面板没有验证过，所以**都不提供**。
 - **key**：面板只**读** `MINIMAX_API_KEY`（同名环境变量优先，其次 `~/.mmx/config.json`）并作为环境变量传给子进程；**不在面板里跑 `mcode provider set-minimax-key`，也不写它的任何配置文件**。mcode 的非交互 key 配置只有它自带的两条命令（`mcode provider use api-key` / `mcode provider set-minimax-key --api-key-env <环境变量名>`，**不接受命令行明文 key**）。
@@ -48,6 +50,7 @@
 1. **总览首页**：打开插件先看到七张卡片 —— 每家「擅长什么」+ 现在能不能用（绿灯 / 红灯 + 缺什么）。点一张卡片就进它的对话。表头「总览」chip 随时能回来。
 2. **空状态有可点的示例**：新会话不再是空白输入框，上面有一句「它擅长什么」+ 三个示例，**点一下就填进输入框**，改完再发。
 3. **不会写提示词也有起手式**：输入框上方四个 chip（解释这段代码 / 帮我修报错 / 写个脚本 / 总结这个文件），点一下把骨架填进去，空白处补上自己的内容。
+4. **「＋」是一个菜单，不是直接弹文件框**：输入框左边的「＋」点开先给两节 ——「添加」（图片或视频、产物清单）与「指令」（压缩上下文、新建对话、停止这一轮、历史会话、导出为 Markdown、本会话成本、全部指令）。键盘 ↑/↓ 选、Enter 执行、Esc 或点菜单外面关闭；现在用不上的条目自己变灰。
 
 另外：**选项说人话**（权限是「默认：动文件前问我 / 允许它直接改文件 / 只出方案 / 全部放行」，模型名带中文备注）；**报错说人话**（气泡里先给「发生了什么 + 你该做什么」，原始英文报错折叠在下面）；**右栏默认收起**成「高级设置」，首屏不堆一屏参数。
 
@@ -118,7 +121,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 | `extraSearchDirs` | 额外搜索目录：按目录找可执行文件、按 npm 前缀找包内入口（openclaw / opencode） |
 | `openclawSnapshotsRoot` | 面板私有 openclaw 快照的根目录（`<根>\<版本>\node_modules\openclaw\openclaw.mjs`） |
 | `claudeGuardrails` | 自带的拒绝清单文件；留空 = 运行时在本机生成（见「隐私与边界」） |
-| `mcodeTimeout` | mcode 单轮 `--timeout`（默认 `30m`；留空 = 不传） |
+| `mcodeTimeout` | mcode 单轮 `--timeout`（默认 `30m`；单位 `ms`/`s`/`m`/`h`；留空 = 不传） |
 | `mcodeMaxSteps` | mcode 单轮 `--max-steps`（默认 `100`；`0` = 不传） |
 | `autoDiscover` | 默认开；设 `false` 则只用配置里写的路径 |
 | `idleTimeoutMs` | 多久没有任何输出才算卡住（不是整轮上限） |

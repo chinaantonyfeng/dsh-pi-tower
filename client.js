@@ -909,6 +909,68 @@ function turnActionIcon(name) {
   }, TURN_ACTION_ICONS[name])
 }
 
+/**
+ * Row icons of the composer's 「＋」 menu: the same quiet line style as the
+ * turn actions, one glyph per kind of thing the menu can do.
+ */
+const MENU_ICONS = {
+  image: [
+    h('rect', { key: 'a', x: 3, y: 4.5, width: 18, height: 15, rx: 2.5 }),
+    h('circle', { key: 'b', cx: 8.5, cy: 9.5, r: 1.6 }),
+    h('path', { key: 'c', d: 'M21 15.5l-4.6-4.6L6.5 20' }),
+  ],
+  box: [
+    h('path', { key: 'a', d: 'M21 8l-9-5-9 5v8l9 5 9-5V8z' }),
+    h('path', { key: 'b', d: 'M3.4 8L12 12.8 20.6 8' }),
+    h('path', { key: 'c', d: 'M12 12.8V21' }),
+  ],
+  compact: [
+    h('path', { key: 'a', d: 'M4 9h16M4 15h16' }),
+    h('path', { key: 'b', d: 'M9 4l3 3 3-3' }),
+    h('path', { key: 'c', d: 'M9 20l3-3 3 3' }),
+  ],
+  stop: [
+    h('rect', { key: 'a', x: 6.5, y: 6.5, width: 11, height: 11, rx: 2 }),
+  ],
+  cost: [
+    h('circle', { key: 'a', cx: 12, cy: 12, r: 9 }),
+    h('path', { key: 'b', d: 'M15 9.2c-.4-.9-1.5-1.5-3-1.5-1.7 0-3 .8-3 2s1.2 1.8 3 2.1 3 .9 3 2.2-1.3 2-3 2c-1.6 0-2.8-.7-3.1-1.8' }),
+    h('path', { key: 'c', d: 'M12 6v12' }),
+  ],
+  help: [
+    h('circle', { key: 'a', cx: 12, cy: 12, r: 9 }),
+    h('path', { key: 'b', d: 'M9.6 9.3a2.5 2.5 0 1 1 3.6 2.3c-.7.4-1.2 1-1.2 1.9' }),
+    h('path', { key: 'c', d: 'M12 17h.01' }),
+  ],
+  new: [
+    h('path', { key: 'a', d: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H12l-4.5 4v-4H5.5A1.5 1.5 0 0 1 4 14.5z' }),
+    h('path', { key: 'b', d: 'M12 7.5v5M9.5 10h5' }),
+  ],
+  history: [
+    h('circle', { key: 'a', cx: 12, cy: 12, r: 9 }),
+    h('path', { key: 'b', d: 'M12 7v5l3.2 2' }),
+  ],
+  export: [
+    h('path', { key: 'a', d: 'M12 4v11' }),
+    h('path', { key: 'b', d: 'M7.5 11l4.5 4.5 4.5-4.5' }),
+    h('path', { key: 'c', d: 'M5 19.5h14' }),
+  ],
+}
+
+function menuIcon(name) {
+  return h('svg', {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': 'true',
+  }, MENU_ICONS[name] || [])
+}
+
     // Bold before italic, and every pair pattern is lazy with a "not this
     // delimiter" guard so `**粗体里有 *斜体***` still matches as one bold run
     // instead of stranding a star. Code spans come first so their contents are
@@ -1322,6 +1384,17 @@ function turnActionIcon(name) {
 .ap-art-lb-zoom{flex:0 0 auto;min-width:46px;text-align:center;font-variant-numeric:tabular-nums;opacity:.8}
 .ap-art-lb-scroll{flex:1 1 auto;min-height:0;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:12px;box-sizing:border-box}
 .ap-art-lb-img{display:block;height:auto;cursor:zoom-out;background:rgba(255,255,255,.04)}
+/* 「＋」菜单：挂在 document.body 上（面板之外），所以样式必须在这里 */
+.ap-plus{position:fixed;z-index:2147483500;width:300px;max-width:calc(100vw - 16px);max-height:min(70vh,520px);overflow:auto;box-sizing:border-box;padding:6px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));border-radius:12px;background:var(--dsw-bg-surface,#151b23);box-shadow:0 12px 32px rgba(0,0,0,.38);color:var(--dsw-text-primary,#e2e8f0);font-size:13px}
+.ap-plus-sec{padding:7px 10px 4px;font-size:11px;letter-spacing:.04em;color:var(--dsw-text-muted,#64748b)}
+.ap-plus-row{display:flex;align-items:center;gap:10px;width:100%;padding:7px 10px;border:none;border-radius:8px;background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.ap-plus-row:hover:not(:disabled),.ap-plus-row.is-on{background:rgba(127,127,127,.16)}
+.ap-plus-row:disabled{opacity:.42;cursor:default}
+.ap-plus-ico{flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;color:var(--dsw-text-secondary,#94a3b8)}
+.ap-plus-row:hover:not(:disabled) .ap-plus-ico,.ap-plus-row.is-on .ap-plus-ico{color:var(--dsw-text-primary,#e2e8f0)}
+.ap-plus-text{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
+.ap-plus-name{line-height:1.3}
+.ap-plus-hint{font-size:11px;line-height:1.35;color:var(--dsw-text-muted,#64748b)}
 `;
 
     /**
@@ -1629,7 +1702,7 @@ function turnActionIcon(name) {
 .ap-compose{width:calc(100% - 80px);max-width:calc(var(--ap-content,912px) - 80px);margin:8px auto 12px;padding:2px;border:1px solid var(--dsw-border,rgba(127,127,127,.26));border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-specific-input-major,rgba(127,127,127,.06));box-shadow:var(--dsw-shadow-lv2,0 2px 10px rgba(0,0,0,.16));display:flex;flex-direction:column;gap:2px;box-sizing:border-box;overflow:hidden}
 .ap-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:2px 6px 4px}
 .ap-tool{width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:none;color:var(--dsw-text-muted,#64748b);font-size:15px;line-height:1;cursor:pointer}
-.ap-tool:hover:enabled{background:rgba(127,127,127,.14);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-tool:hover:enabled,.ap-tool.is-on{background:rgba(127,127,127,.14);color:var(--dsw-text-primary,#e2e8f0)}
 .ap-tool:disabled{opacity:.45;cursor:default}
 .ap-row2{display:flex;gap:8px;align-items:flex-end}
 .ap-queue{display:flex;flex-direction:column;gap:4px;padding:2px 4px 6px}.ap-queue-item{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;border:1px dashed var(--dsw-border,rgba(127,127,127,.3));background:rgba(127,127,127,.06);font-size:11.5px;color:var(--dsw-text-secondary,#94a3b8)}
@@ -1792,6 +1865,84 @@ function turnActionIcon(name) {
       } catch { /* 退回面板内渲染 */ }
       return node;
     };
+
+    /**
+     * 「＋」菜单（用户 15:04 反馈）：点开不再直接弹系统的选文件框，而是像宿主那样
+     * 先给两节可选的条目——「添加」与「常用指令」。键盘 ↑/↓ 选、Enter 执行、Esc 关；
+     * 点菜单外面也关。挂在 document.body 上，样式在 GLOBAL_CSS。
+     */
+    function PlusMenu({ items, anchor, anchorEl, onClose }) {
+      const [active, setActive] = React.useState(-1);
+      const order = items.map((item, index) => (item.disabled ? -1 : index)).filter((index) => index >= 0);
+      const step = (delta) => {
+        if (!order.length) return;
+        setActive((current) => {
+          const at = order.indexOf(current);
+          if (at < 0) return order[delta > 0 ? 0 : order.length - 1];
+          return order[(at + delta + order.length) % order.length];
+        });
+      };
+      React.useEffect(() => {
+        const onKey = (event) => {
+          if (event.key === 'Escape') { event.preventDefault(); onClose(); return; }
+          if (event.key === 'ArrowDown') { event.preventDefault(); step(1); return; }
+          if (event.key === 'ArrowUp') { event.preventDefault(); step(-1); return; }
+          if (event.key !== 'Enter') return;
+          const item = items[active];
+          // Nothing highlighted yet: leave Enter alone so a half-typed message is not lost.
+          if (!item || item.disabled) return;
+          event.preventDefault();
+          onClose();
+          item.run();
+        };
+        const onPointer = (event) => {
+          const target = event.target;
+          // The button toggles the menu itself, so its own click must not be treated as "outside".
+          if (target?.closest?.('.ap-plus')) return;
+          if (anchorEl && anchorEl.contains?.(target)) return;
+          onClose();
+        };
+        window.addEventListener('keydown', onKey, true);
+        window.addEventListener('mousedown', onPointer, true);
+        return () => {
+          window.removeEventListener('keydown', onKey, true);
+          window.removeEventListener('mousedown', onPointer, true);
+        };
+      });
+      const sections = [];
+      items.forEach((item) => {
+        const last = sections[sections.length - 1];
+        if (last && last.title === item.section) last.items.push(item);
+        else sections.push({ title: item.section, items: [item] });
+      });
+      let index = -1;
+      return toBody(h('div', {
+        className: 'ap-plus',
+        role: 'menu',
+        'aria-label': '添加与常用指令',
+        style: anchor.above
+          ? { left: anchor.left, bottom: anchor.bottom }
+          : { left: anchor.left, top: anchor.top },
+      }, sections.map((section) => h(React.Fragment, { key: section.title },
+        h('div', { className: 'ap-plus-sec' }, section.title),
+        section.items.map((item) => {
+          index += 1;
+          const at = index;
+          return h('button', {
+            key: item.id,
+            type: 'button',
+            role: 'menuitem',
+            className: `ap-plus-row${at === active ? ' is-on' : ''}`,
+            disabled: Boolean(item.disabled),
+            onMouseEnter: () => setActive(at),
+            onClick: () => { onClose(); item.run(); },
+          },
+          h('span', { className: 'ap-plus-ico' }, menuIcon(item.icon)),
+          h('span', { className: 'ap-plus-text' },
+            h('span', { className: 'ap-plus-name' }, item.label),
+            item.hint ? h('span', { className: 'ap-plus-hint' }, item.hint) : null));
+        })))));
+    }
 
     /** HEAD 探一下：面板读得到的才出卡片（不在工作目录 / 不是白名单类型 ⇒ 静默不显示）。 */
     function useArtifactProbe(filePath) {
@@ -2174,6 +2325,23 @@ function turnActionIcon(name) {
       };
       const [attachments, setAttachments] = React.useState([]);
       const fileRef = React.useRef(null);
+      // 「＋」菜单：位置在点开那一刻按按钮的位置算好（默认往上开，贴左边）。
+      const [plusOpen, setPlusOpen] = React.useState(false);
+      const [plusAnchor, setPlusAnchor] = React.useState(null);
+      const plusRef = React.useRef(null);
+      const togglePlus = () => {
+        if (plusOpen) { setPlusOpen(false); return; }
+        const node = plusRef.current;
+        if (!node) return;
+        const rect = node.getBoundingClientRect();
+        setPlusAnchor({
+          above: rect.top >= 320 || rect.top >= window.innerHeight - rect.bottom,
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - 316)),
+          top: rect.bottom + 6,
+          bottom: window.innerHeight - rect.top + 6,
+        });
+        setPlusOpen(true);
+      };
 
       const pickFiles = () => fileRef.current?.click();
       const onFiles = async (event) => {
@@ -2321,6 +2489,19 @@ function turnActionIcon(name) {
         if (index >= 0) next[index] = fn(next[index]);
         return { ...thread, messages: next };
       });
+
+      /** A panel-side command's answer: a short pair of bubbles, never sent to the CLI. */
+      const pushNote = (text, note) => {
+        if (!note) return;
+        store.patchThread((thread) => ({
+          ...thread,
+          messages: [
+            ...thread.messages,
+            { role: 'user', text, tools: [] },
+            { role: 'assistant', text: note, tools: [], done: true },
+          ],
+        }));
+      };
 
       /** Answer the CLI's permission question: it is parked until this lands. */
       const decideApproval = (id, allow) => {
@@ -2495,16 +2676,7 @@ function turnActionIcon(name) {
         if (text.startsWith('/')) {
           const note = runCommand(text);
           store.set({ input: '' });
-          if (note) {
-            store.patchThread((thread) => ({
-              ...thread,
-              messages: [
-                ...thread.messages,
-                { role: 'user', text, tools: [] },
-                { role: 'assistant', text: note, tools: [], done: true },
-              ],
-            }));
-          }
+          pushNote(text, note);
           return;
         }
         // An image-only turn still needs an instruction for the model.
@@ -2561,7 +2733,10 @@ function turnActionIcon(name) {
               if (!frame.startsWith('data:')) continue;
               let event;
               try { event = JSON.parse(frame.slice(5).trim()); } catch { continue; }
-              if (event.kind === 'session' && event.id) store.patchThread((thread) => ({ ...thread, sessionId: event.id }));
+              // An empty id is the server saying "this session can no longer be resumed"
+              // (mcode: the working directory changed, or it archived the session) —
+              // forget it so the next send starts a fresh one.
+              if (event.kind === 'session') store.patchThread((thread) => ({ ...thread, sessionId: event.id || null }));
               else if (event.kind === 'text') patchLast((message) => ({
                 ...message,
                 text: message.text ? `${message.text}\n\n${event.text}` : event.text,
@@ -2658,6 +2833,77 @@ function turnActionIcon(name) {
           );
         } catch {
           setModelNote('复制失败');
+        }
+      };
+
+      /**
+       * 压缩上下文（内部指令）：让当前这家把这段对话压成一份交接摘要，再开一条新会话
+       * 只带着摘要继续 —— 旧会话留在历史里。走的是聊天同一条 /chat 路由且不传 sessionId，
+       * 所以七家都能用；不改任何一家的配置，也不替它决定该留什么。
+       */
+      const compactThread = async () => {
+        const current = STORES[cli].get();
+        if (current.busy) { setModelNote('正在运行，先停下再压缩'); return; }
+        const transcript = current.messages
+          .filter((message) => message.text)
+          .map((message) => `${message.role === 'user' ? '我' : label(cli)}：${message.text}`)
+          .join('\n\n');
+        if (!transcript.trim()) { setModelNote('还没有对话可以压缩'); return; }
+        const prompt = '请把下面这段对话压缩成一份交接摘要，方便我开一条新会话接着干。'
+          + '只输出摘要本身，不要寒暄，也不要改动任何文件。必须包含：目标、已经做了什么、当前状态、'
+          + '关键决定与原因、还没做的事、涉及的文件路径。看不清的地方写「未确认」，不要编。控制在 800 字以内。\n\n'
+          + transcript;
+        setModelNote('正在压缩上下文…');
+        try {
+          const res = await fetch('/dsh-ai-panel/chat', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              cli,
+              prompt,
+              history: [],
+              model: current.model.trim() || undefined,
+              permission: current.permission || undefined,
+              thinking: thinking || undefined,
+            }),
+          });
+          if (!res.ok || !res.body) {
+            const detail = await res.text().catch(() => '');
+            throw new Error(`HTTP ${res.status} ${detail.slice(0, 200)}`);
+          }
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let summary = '';
+          let session = null;
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let index;
+            while ((index = buffer.indexOf('\n\n')) >= 0) {
+              const frame = buffer.slice(0, index).trim();
+              buffer = buffer.slice(index + 2);
+              if (!frame.startsWith('data:')) continue;
+              let event;
+              try { event = JSON.parse(frame.slice(5).trim()); } catch { continue; }
+              if (event.kind === 'session' && event.id) session = event.id;
+              else if (event.kind === 'text') summary = summary ? `${summary}\n\n${event.text}` : String(event.text || '');
+              else if (event.kind === 'error') throw new Error(String(event.text || '它报错了'));
+            }
+          }
+          if (!summary.trim()) throw new Error('它没有给出摘要');
+          const thread = newThread(session, `压缩 · ${String(current.title || '未命名').slice(0, 40)}`);
+          thread.messages = [
+            { role: 'user', text: '（压缩上下文）把上面这段对话压成一份交接摘要。', tools: [] },
+            { role: 'assistant', text: summary.trim(), tools: [], done: true },
+          ];
+          thread.updatedAt = Date.now();
+          store.addThread(thread);
+          setShowHistory(false);
+          setModelNote('已压缩：旧对话留在历史里，这一条只带摘要继续');
+        } catch (error) {
+          setModelNote(`压缩失败：${String(error?.message || error)}`);
         }
       };
 
@@ -2783,6 +3029,22 @@ function turnActionIcon(name) {
         0,
       );
       if (pendingApproval) statusBits.push(`⚠ ${pendingApproval} 个审批待点`);
+
+      // What the 「＋」 button offers: two things to add, then the internal commands
+      // that act on this conversation itself (the host's menu lists the same kind).
+      // Nothing here touches a CLI's own configuration.
+      const plusItems = [
+        { id: 'image', section: '添加', icon: 'image', label: '图片或视频', hint: '从电脑选文件；视频自动抽 3 帧', disabled: busy, run: pickFiles },
+        { id: 'arts', section: '添加', icon: 'box', label: '产物清单', hint: '这次对话交回来的文件', run: () => setShowArts(true) },
+        { id: 'compact', section: '指令', icon: 'compact', label: '压缩上下文', hint: '把这段对话压成一份摘要，开新会话接着干', disabled: busy || !messages.some((message) => message.text), run: () => { void compactThread(); } },
+        { id: 'new', section: '指令', icon: 'new', label: '新建对话', hint: '开一条新的，当前这条留在历史里', run: () => { store.startThread(); setShowHistory(false); } },
+        { id: 'stop', section: '指令', icon: 'stop', label: '停止这一轮', hint: '它正在跑的那一轮', disabled: !busy, run: stop },
+        { id: 'history', section: '指令', icon: 'history', label: '历史会话', hint: '本面板记录的对话', run: openHistory },
+        { id: 'export', section: '指令', icon: 'export', label: '导出为 Markdown', hint: '把当前对话存成 .md 文件', disabled: messages.length === 0, run: exportThread },
+        { id: 'cost', section: '指令', icon: 'cost', label: '本会话成本', hint: '这条对话一共花了多少', disabled: messages.length === 0, run: () => pushNote('/cost', runCommand('/cost')) },
+        { id: 'help', section: '指令', icon: 'help', label: '全部指令', hint: '在输入框里打 / 也能用', run: () => pushNote('/help', runCommand('/help')) },
+      ];
+
       const statusLine = h('div', { className: 'ap-statusline' },
         statusBits.map((bit, index) => h('span', { key: index, className: 'ap-status-bit' }, bit)));
 
@@ -2801,7 +3063,7 @@ function turnActionIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v73'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v76'),
         h('div', { className: 'ap-actions' },
           h('button', {
             className: `ap-chip${showHome ? ' is-on' : ''}`,
@@ -3228,11 +3490,21 @@ function turnActionIcon(name) {
       // controls on the left, the send action alone on the right.
       h('div', { className: 'ap-toolbar' },
         h('button', {
-          className: 'ap-tool',
-          onClick: pickFiles,
-          disabled: busy,
-          title: '添加图片或视频（视频会自动抽 3 帧）',
+          ref: plusRef,
+          className: `ap-tool${plusOpen ? ' is-on' : ''}`,
+          onClick: togglePlus,
+          'aria-haspopup': 'menu',
+          'aria-expanded': plusOpen,
+          title: '添加图片或视频，或挑一条常用指令',
         }, '＋'),
+        plusOpen && plusAnchor
+          ? h(PlusMenu, {
+            items: plusItems,
+            anchor: plusAnchor,
+            anchorEl: plusRef.current,
+            onClose: () => setPlusOpen(false),
+          })
+          : null,
         models.stale
           ? h('select', {
             className: 'ap-model',
