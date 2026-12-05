@@ -1,0 +1,3283 @@
+/**
+ * Browser half: two left-sidebar entries (Claude / Codex) and their chat panels.
+ *
+ * Streams the CLI's events as they arrive: assistant text, tool activity, and a
+ * resumable session id. Same shape for both CLIs; the host normalizes them.
+ */
+
+window.__ModuleLoader__.load({
+  id: '@local/ai-panel',
+  factory(require) {
+    const React = require('react');
+    const h = React.createElement;
+
+    /**
+     * Brand marks, drawn as monochrome line art so they sit next to the host's
+     * own icons: Claude's twelve-ray starburst, and Codex as the interlocking
+     * three-loop blossom (the official OpenAI mark reduced to 16px strokes).
+     */
+    function ClaudeMark({ size = 16 }) {
+      const rays = [];
+      for (let i = 0; i < 12; i += 1) {
+        const angle = (i / 12) * Math.PI * 2;
+        const long = i % 2 === 0 ? 7 : 5;
+        rays.push(h('line', {
+          key: i,
+          x1: 12 + Math.cos(angle) * 1.6, y1: 12 + Math.sin(angle) * 1.6,
+          x2: 12 + Math.cos(angle) * long, y2: 12 + Math.sin(angle) * long,
+        }));
+      }
+      return h('svg', {
+        viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true,
+        style: { display: 'block', pointerEvents: 'none' },
+      }, h('g', { stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round' }, rays));
+    }
+
+    function CodexMark({ size = 16 }) {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true,
+        style: { display: 'block', pointerEvents: 'none' },
+      },
+      h('g', {
+        fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round',
+      },
+      [0, 60, 120].map((angle) => h('rect', {
+        key: angle,
+        x: 6.1, y: 9.1, width: 11.8, height: 5.8, rx: 2.9,
+        transform: `rotate(${angle} 12 12)`,
+      }))));
+    }
+
+    function Icon({ cli }) {
+      if (cli === 'hermes') {
+        // Hermes: a small winged mark, drawn as line art like the other two.
+        return h('svg', {
+          viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true,
+          style: { display: 'block', pointerEvents: 'none' },
+        },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: 'M12 19V8M12 8c-2.6 0-4.6-1.6-5.4-3.4 2.2-.3 4 .5 5.4 3.4Zm0 0c2.6 0 4.6-1.6 5.4-3.4-2.2-.3-4 .5-5.4 3.4Z' }),
+          h('path', { d: 'M8.5 19h7' })));
+      }
+      if (cli === 'pi') {
+        // Pi: the letter itself, drawn with strokes.
+        return h('svg', {
+          viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true,
+          style: { display: 'block', pointerEvents: 'none' },
+        },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round' },
+          h('path', { d: 'M5 8h14M8.5 8v9M15.5 8v9' })));
+      }
+      if (cli === 'opencode') {
+        // OpenCode: the terminal-prompt glyph (▌▌ caret over a chevron).
+        return h('svg', {
+          viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true,
+          style: { display: 'block', pointerEvents: 'none' },
+        },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: 'M4 6h4M4 10h4M4 14h4M4 18h4' }),
+          h('path', { d: 'M11 8l5 4-5 4' }),
+          h('path', { d: 'M18 8v8' })));
+      }
+      if (cli === 'openclaw') {
+        // OpenClaw: a simple pincer mark.
+        return h('svg', {
+          viewBox: '0 0 24 24', width: 16, height: 16, 'aria-hidden': true,
+          style: { display: 'block', pointerEvents: 'none' },
+        },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('path', { d: 'M7 6c3 1 4.5 3 5 5M17 6c-3 1-4.5 3-5 5M12 11v7M8.5 18h7' })));
+      }
+      return cli === 'claude' ? h(ClaudeMark) : h(CodexMark);
+    }
+
+    const label = (cli) => (cli === 'claude' ? 'Claude Code'
+      : cli === 'hermes' ? 'Hermes'
+        : cli === 'pi' ? 'Pi'
+          : cli === 'openclaw' ? 'OpenClaw'
+            : cli === 'opencode' ? 'OpenCode'
+              : 'Codex');
+
+    /* ── 入门向导（D7）：让第一次打开的人不用先学概念就能用起来 ──────────────
+       全部是「点一下就有东西」的东西：一句话说明它擅长什么、三个点一下就填进
+       输入框的示例、不会写提示词时的起手式、以及把英文报错翻成人话。 */
+
+    /** 每家一句话「它擅长什么」+ 三个点一下就能发的示例（不预设工作目录）。 */
+    const BRIEF = {
+      claude: {
+        good: '擅长读整个项目、边改边验证；要动文件时会先问你',
+        examples: [
+          '读一下当前项目，用三句话告诉我它是干什么的',
+          '我这里有个报错，先帮我找出原因，别改文件',
+          '把这个函数改成异步的，行为保持不变',
+        ],
+      },
+      codex: {
+        good: '擅长动手改代码、跑命令验证；默认只读，放行后才会改',
+        examples: [
+          '给这个项目加一个 .gitignore，按我的语言习惯来',
+          '把这个脚本改成支持传入参数，并给我一个例子',
+          '检查一下这个文件有没有明显的 bug',
+        ],
+      },
+      pi: {
+        good: '轻快、便宜，适合小改动和问一句话就能答的问题',
+        examples: [
+          '用一句话解释这段代码在做什么',
+          '帮我把这个正则写出来：匹配邮箱',
+          '这段话帮我改得更通顺一点',
+        ],
+      },
+      opencode: {
+        good: '擅长多文件改动与跑测试；动文件前会问你',
+        examples: [
+          '帮我看看这个项目怎么启动，把步骤列出来',
+          '把这个功能补完，改完跑一下测试',
+          '找出这个项目里所有 TODO，列个清单',
+        ],
+      },
+      hermes: {
+        good: '擅长长文整理与资料汇总；危险命令会被拦下',
+        examples: [
+          '把下面这段话整理成三条要点',
+          '帮我写一封说明这个改动的邮件',
+          '这段文字里有哪些前后矛盾的地方',
+        ],
+      },
+      openclaw: {
+        good: '按它自己的审批策略来做事；适合已经配好策略的场景',
+        examples: [
+          '先告诉我你打算怎么做，我确认了再动手',
+          '把这件事拆成三步，只做第一步',
+          '用最省事的方式完成这件事',
+        ],
+      },
+    };
+
+    /** 不会写提示词时的起手式：点一下把骨架填进输入框。 */
+    const QUICK = [
+      { label: '解释这段代码', text: '请解释下面这段代码在做什么，逐段说明：\n\n' },
+      { label: '帮我修报错', text: '我遇到这个报错，请先找出原因，再给我改动最小的修法：\n\n' },
+      { label: '写个脚本', text: '请写一个脚本完成下面这件事，并告诉我怎么运行：\n\n' },
+      { label: '总结这个文件', text: '请读一下这个文件，总结它的作用、输入输出和关键逻辑：' },
+    ];
+
+    /** 模型名旁边的人话备注（只给认识的模型，不认识就留空）。 */
+    const modelHint = (name) => {
+      const id = String(name || '');
+      if (/M4/i.test(id)) return '最新，推理强';
+      if (/M3\.1/i.test(id)) return '快';
+      if (/deepseek/i.test(id)) return '快、便宜，日常首选';
+      return '';
+    };
+
+    /**
+     * 报错词典：把原始报错翻成「发生了什么 + 你该做什么」。
+     * 认不出来就原样返回，绝不编造。
+     */
+    function humanError(raw) {
+      const text = String(raw ?? '').trim();
+      if (!text) return null;
+      const table = [
+        [/401|authentication_error|invalid[\s_]?api[\s_]?key|login fail|unauthorized/i,
+          '密钥没读到或不对', '点右上角「体检」看这一格；或检查环境变量里的密钥是否填对。'],
+        [/402|insufficient balance|quota exceeded|余额|额度/i,
+          '账号额度不够了', '去对应平台充值，或在下方模型下拉里换一家。'],
+        [/429|rate.?limit|too many requests/i,
+          '发得太快，被限流了', '等一两分钟再发一次就行。'],
+        [/invalid_request_error|HTTP 400|\b400\b/i,
+          '请求被对方拒绝了（参数不合它的要求）', '先在下方模型下拉里换一个模型再试；原始报错在下面。'],
+        [/model.*not.*found|404/i,
+          '对方没有这个模型名', '在下方模型下拉里换一个模型。'],
+        [/cwd-missing|working directory|ENOENT.*(cwd|dir)|no such file or directory.*cwd/i,
+          '它的工作目录不存在', '在配置里把这个 agent 的工作目录改成真实存在的文件夹。'],
+        [/ENOENT|not recognized|不是内部或外部命令|command not found|spawn .* EACCES/i,
+          '这个 agent 没装好，或路径不对', '点右上角「体检」，它会告诉你缺了哪一个。'],
+        [/ETIMEDOUT|timeout|deadline exceeded|ECONNREFUSED|ENOTFOUND|socket hang up|fetch failed/i,
+          '网络没通或对方没响应', '检查代理是否开着，然后重发一次。'],
+        [/already has an active writer/i,
+          '上一轮进程还占着这个会话', '已经自动切成新会话，本面板的历史都在，重发一次就行。'],
+        [/exit(ed)?( with)? code \d+|\bexit \d+\b/i,
+          '它中途退出了（多半是被中断或环境问题）', '重发一次；还不行就点右上角「终端」看原始输出。'],
+      ];
+      for (const [pattern, title, fix] of table) {
+        if (pattern.test(text)) return { title, fix, raw: text };
+      }
+      return { title: '出了点问题', fix: '', raw: text };
+    }
+
+    /** 报错气泡：人话结论 + 你该做什么，原始报错折叠在下面。 */
+    function ErrBlock({ raw }) {
+      const info = humanError(raw);
+      if (!info) return null;
+      return h('div', { className: 'ap-err' },
+        h('div', { className: 'ap-err-title' }, info.title),
+        info.fix ? h('div', { className: 'ap-err-fix' }, info.fix) : null,
+        h('details', { className: 'ap-err-raw' },
+          h('summary', null, '原始报错'),
+          h('pre', null, info.raw)));
+    }
+
+    /** Line-level diff (LCS). Bounded so a huge rewrite degrades instead of freezing. */
+    function diffLines(before, after) {
+      const a = before ? String(before).split('\n') : [];
+      const b = after ? String(after).split('\n') : [];
+      if (a.length * b.length > 60000) {
+        return [{ type: 'same', text: '（改动过大，已省略逐行对比）' }];
+      }
+      const n = a.length;
+      const m = b.length;
+      const table = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+      for (let i = n - 1; i >= 0; i--) {
+        for (let j = m - 1; j >= 0; j--) {
+          table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
+        }
+      }
+      const rows = [];
+      let i = 0;
+      let j = 0;
+      while (i < n && j < m) {
+        if (a[i] === b[j]) { rows.push({ type: 'same', text: a[i] }); i++; j++; }
+        else if (table[i + 1][j] >= table[i][j + 1]) { rows.push({ type: 'del', text: a[i] }); i++; }
+        else { rows.push({ type: 'add', text: b[j] }); j++; }
+      }
+      while (i < n) rows.push({ type: 'del', text: a[i++] });
+      while (j < m) rows.push({ type: 'add', text: b[j++] });
+      return rows;
+    }
+
+    /** Cache finished messages' rendered output so re-renders do not rebuild the DOM. */
+    const markdownCache = new Map();
+    function renderMarkdownCached(text) {
+      const hit = markdownCache.get(text);
+      if (hit) return hit;
+      const blocks = renderMarkdown(text);
+      if (markdownCache.size > 60) markdownCache.clear();
+      markdownCache.set(text, blocks);
+      return blocks;
+    }
+
+    /** One file change: header with counts, collapsed body, click to expand. */
+    function DiffBlock({ diff }) {
+      const [open, setOpen] = React.useState(false);
+      const rows = React.useMemo(() => {
+        if (typeof diff.patch === 'string') {
+          return diff.patch.split('\n').map((line) => ({
+            type: line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : 'same',
+            text: line.slice(1),
+          }));
+        }
+        return diffLines(diff.before, diff.after);
+      }, [diff]);
+      const added = rows.filter((row) => row.type === 'add').length;
+      const removed = rows.filter((row) => row.type === 'del').length;
+      const PREVIEW = 22;
+      const shown = open ? rows : rows.slice(0, PREVIEW);
+      return h('div', { className: 'ap-diff' },
+      h('div', { className: 'ap-diff-head', onClick: () => setOpen(!open) },
+        h('span', { className: 'ap-act-chevron' }, open ? '▾' : '▸'),
+        h('span', { className: 'ap-diff-path', title: diff.path }, diff.path || '（未报告文件名）'),
+        h('span', { className: 'ap-diff-stat' }, `+${added} −${removed}`),
+        h('span', { className: 'ap-diff-toggle' }, open ? '收起' : `展开 ${rows.length} 行`)),
+      open ? h('pre', { className: 'ap-diff-body' },
+        shown.map((row, index) => h('div', {
+          key: index,
+          className: `ap-diff-line is-${row.type}`,
+        }, `${row.type === 'add' ? '+' : row.type === 'del' ? '−' : ' '} ${row.text === '' ? ' ' : row.text}`))) : null);
+    }
+
+    /** Read a File as a data URL. */
+    function readAsDataUrl(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    /** Downscale an image so one screenshot does not turn into a 20 MB request. */
+    async function shrinkImage(file, max = 1200) {
+      const url = URL.createObjectURL(file);
+      try {
+        const image = await new Promise((resolve, reject) => {
+          const element = new Image();
+          element.onload = () => resolve(element);
+          element.onerror = () => reject(new Error('图片解码失败'));
+          element.src = url;
+        });
+        const scale = Math.min(1, max / Math.max(image.width, image.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(2, Math.round(image.width * scale));
+        canvas.height = Math.max(2, Math.round(image.height * scale));
+        canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL('image/jpeg', 0.85);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    /** Neither CLI accepts video: take a few stills and send those as images. */
+    async function videoFrames(file, count = 3) {
+      const url = URL.createObjectURL(file);
+      const video = document.createElement('video');
+      video.src = url;
+      video.muted = true;
+      video.playsInline = true;
+      try {
+        await new Promise((resolve, reject) => {
+          video.onloadedmetadata = () => resolve();
+          video.onerror = () => reject(new Error('视频解码失败'));
+        });
+        const duration = Number.isFinite(video.duration) ? video.duration : 0;
+        const frames = [];
+        for (let index = 0; index < count; index += 1) {
+          const at = duration > 0 ? (duration * (index + 0.5)) / count : 0;
+          await new Promise((resolve) => {
+            video.onseeked = () => resolve();
+            video.currentTime = at;
+          });
+          const scale = Math.min(1, 960 / Math.max(video.videoWidth || 1, video.videoHeight || 1));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(2, Math.round((video.videoWidth || 2) * scale));
+          canvas.height = Math.max(2, Math.round((video.videoHeight || 2) * scale));
+          canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+          frames.push(canvas.toDataURL('image/jpeg', 0.82));
+        }
+        return frames;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+
+    /** A stored tool entry is `{name, detail}`; older threads stored a single string. */
+    const toolLabel = (tool) => {
+      if (tool && typeof tool === 'object') {
+        return tool.detail ? `${tool.name}: ${tool.detail}` : String(tool.name ?? '');
+      }
+      return String(tool ?? '');
+    };
+    const toolParts = (tool) => {
+      if (tool && typeof tool === 'object') {
+        return { name: String(tool.name ?? 'tool'), detail: String(tool.detail ?? ''), args: tool.args };
+      }
+      const text = String(tool ?? '');
+      const at = text.indexOf(': ');
+      return at > 0 ? { name: text.slice(0, at), detail: text.slice(at + 2) } : { name: 'tool', detail: text };
+    };
+
+    /** Pull a checklist out of a TodoWrite / plan-style tool call, if it is one. */
+    const TODO_TOOL = /todo|update_plan|plan\b/i;
+    const parseTodos = (tool) => {
+      if (!tool || !TODO_TOOL.test(tool.name || '')) return null;
+      let parsed = null;
+      for (const raw of [tool.args, tool.detail]) {
+        if (!raw || typeof raw !== 'string') continue;
+        try { parsed = JSON.parse(raw); break } catch { /* not json */ }
+      }
+      if (!parsed || typeof parsed !== 'object') return null;
+      const list = parsed.todos ?? parsed.items ?? parsed.plan ?? parsed.steps ?? parsed.tasks;
+      if (!Array.isArray(list) || list.length === 0) return null;
+      return list.map((entry) => (typeof entry === 'string'
+        ? { content: entry, status: 'pending' }
+        : {
+          content: String(entry.content ?? entry.step ?? entry.title ?? entry.text ?? ''),
+          status: String(entry.status ?? entry.state ?? 'pending'),
+        })).filter((entry) => entry.content);
+    };
+
+    const TODO_MARK = {
+      completed: '✓', done: '✓', in_progress: '▸', inprogress: '▸', active: '▸', pending: '○',
+    };
+
+    /** The plan the agent is working through, shown the way its own client does. */
+    function TodoCard({ todos }) {
+      const done = todos.filter((todo) => /completed|done/i.test(todo.status)).length;
+      return h('div', { className: 'ap-todo' },
+        h('div', { className: 'ap-todo-head' },
+          h('span', { className: 'ap-todo-title' }, '计划'),
+          h('span', { className: 'ap-todo-count' }, `${done}/${todos.length}`)),
+        todos.map((todo, index) => h('div', {
+          key: index,
+          className: `ap-todo-item is-${/completed|done/i.test(todo.status) ? 'done'
+            : /progress|active/i.test(todo.status) ? 'doing' : 'todo'}`,
+        },
+        h('span', { className: 'ap-todo-mark' }, TODO_MARK[String(todo.status).toLowerCase()] ?? '○'),
+        h('span', { className: 'ap-todo-text' }, todo.content))));
+    }
+
+    /** A quiet glyph per tool family, the way native clients badge each call. */
+    const toolGlyph = (name) => {
+      const n = String(name || '').toLowerCase();
+      if (/bash|shell|exec|command/.test(n)) return '›_';
+      if (/read|view|cat/.test(n)) return '▤';
+      if (/edit|write|patch|apply/.test(n)) return '✎';
+      if (/grep|search|find|glob/.test(n)) return '⌕';
+      if (/todo|plan/.test(n)) return '☑';
+      if (/web|fetch|http/.test(n)) return '⇗';
+      if (/task|agent/.test(n)) return '⧉';
+      return '•';
+    };
+
+    /** The label of the "use whatever the config says" option. */
+    const modelDefaultLabel = (models) => (models.current ? `默认（${models.current}）` : '默认');
+
+    /** Models the CLI config names, minus the configured one (already the default). */
+    const modelChoices = (models) => [...new Set((models.options || [])
+      .filter((name) => name && name !== models.current))];
+
+    /**
+     * Native terminal tab: loads the vendored xterm.js once, spawns the CLI's
+     * own TUI through the host PTY and pipes bytes both ways. The panel supplies
+     * only the glass — every key, prompt and screen comes from the CLI itself.
+     */
+    let xtermLoader = null;
+    const loadXterm = () => {
+      if (window.Terminal) return Promise.resolve(window.Terminal);
+      if (xtermLoader) return xtermLoader;
+      xtermLoader = new Promise((resolve, reject) => {
+        if (!document.querySelector('link[data-ap-xterm]')) {
+          const link = document.createElement('link');
+          link.rel = 'stylesheet';
+          link.href = '/dsh-ai-panel/static?file=xterm.css';
+          link.dataset.apXterm = '1';
+          document.head.appendChild(link);
+        }
+        // The fit addon is what makes the screen actually fill the pane: without
+        // it xterm keeps its default 24 rows no matter how tall the container is
+        // (that was the "terminal only uses the top half" report).
+        const fit = document.createElement('script');
+        fit.src = '/dsh-ai-panel/static?file=addon-fit.js';
+        fit.onload = () => {};
+        fit.onerror = () => {};
+        document.head.appendChild(fit);
+        const script = document.createElement('script');
+        script.src = '/dsh-ai-panel/static?file=xterm.js';
+        script.onload = () => (window.Terminal ? resolve(window.Terminal) : reject(new Error('xterm 未就绪')));
+        script.onerror = () => reject(new Error('xterm 下载失败'));
+        document.head.appendChild(script);
+      });
+      return xtermLoader;
+    };
+    const toB64 = (text) => btoa(unescape(encodeURIComponent(text)));
+
+    /* 终端 TUI 一旦切到备用屏（`?1049h`），xterm 的滚动缓冲就不再生效 ——
+       这是终端本身的行为，不是面板的 bug。为了还能往回看，面板同时在
+       客户端留一份**去掉转义序列的纯文本**（上限 40000 字符），用「回看」
+       切过去就是可自由滚动的日志。 */
+    const stripAnsi = (text) => String(text)
+      .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, '')
+      .replace(/\u001b[PX^_][^\u001b]*\u001b\\/g, '')
+      .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '')
+      .replace(/\u001b[()*+][A-Za-z0-9]/g, '')
+      .replace(/\u001b[=>]/g, '');
+
+    function PtyTerminal({ cli, session }) {
+      const hostRef = React.useRef(null);
+      const [status, setStatus] = React.useState('连接中…');
+      const [logOpen, setLogOpen] = React.useState(false);
+      const [logText, setLogText] = React.useState('');
+      const logRef = React.useRef({ raw: '', text: '' });
+      React.useEffect(() => {
+        let term = null;
+        let source = null;
+        let id = null;
+        let disposed = false;
+        let observer = null;
+        // Telemetry: the pane reports its own state to the host so a stuck
+        // "连接中…" can be diagnosed from numbers instead of a screenshot.
+        let frames = 0;
+        const report = (patch) => fetch('/dsh-ai-panel/term-geom', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ cli, session: session || '', frames, ...patch }),
+        }).catch(() => {});
+        (async () => {
+          try {
+            const Terminal = await loadXterm();
+            if (disposed || !hostRef.current) return;
+            term = new Terminal({
+              cursorBlink: true,
+              fontSize: 12.5,
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+              scrollback: 5000,
+              theme: {
+                background: '#0e1015', foreground: '#e2e8f0', cursor: '#e2e8f0',
+                selectionBackground: 'rgba(127,127,127,.35)',
+              },
+            });
+            term.open(hostRef.current);
+            report({ stage: 'opened', cols: term.cols, rows: term.rows });
+            // Size the screen to the pane before the PTY starts, then keep it
+            // fitted on every resize (panel width drag, details rail toggle,
+            // window resize). Both halves of the loop must move together: the
+            // renderer (term.resize) and the CLI (pty-resize), or the TUI draws
+            // a screen the real pty does not have.
+            let fitAddon = null;
+            if (window.FitAddon && window.FitAddon.FitAddon) {
+              fitAddon = new window.FitAddon.FitAddon();
+              term.loadAddon(fitAddon);
+              try { fitAddon.fit(); } catch { /* container not measured yet */ }
+            }
+            const cols = Math.max(40, term.cols || Math.floor((hostRef.current.clientWidth || 800) / 7.6));
+            const rows = Math.max(10, term.rows || Math.floor((hostRef.current.clientHeight || 400) / 17));
+            term.onData((data) => {
+              if (!id) return;
+              fetch('/dsh-ai-panel/pty-input', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ id, b64: toB64(data) }),
+              }).catch(() => {});
+            });
+            source = new EventSource(`/dsh-ai-panel/pty?cli=${encodeURIComponent(cli)}&cols=${cols}&rows=${rows}${session ? `&session=${encodeURIComponent(session)}` : ''}`);
+            source.onmessage = (event) => {
+              let payload;
+              try { payload = JSON.parse(event.data); } catch { return; }
+              if (payload.id) id = payload.id;
+              if (payload.kind === 'data' && payload.b64) {
+                const bytes = Uint8Array.from(atob(payload.b64), (c) => c.charCodeAt(0));
+                term.write(bytes);
+                const decoded = { text: new TextDecoder().decode(bytes) };
+                frames += 1;
+                if (frames === 1 || frames === 5) report({ stage: 'streaming', rows: term.rows, cols: term.cols });
+                // 同时攒一份纯文本回看（TUI 用备用屏时 xterm 的缓冲不生效）
+                {
+                  const chunk = String(decoded.text ?? '');
+                  logRef.current.raw = `${logRef.current.raw}${chunk}`.slice(-60000);
+                  const text = stripAnsi(logRef.current.raw).replace(/\r/g, '')
+                    .split('\n').map((line) => line.replace(/[ \t]+\n$/g, ''))
+                    .join('\n');
+                  logRef.current.text = text.slice(-40000);
+                  setLogText(logRef.current.text);
+                }
+                setStatus((now) => (now === '运行中' ? now : '运行中'));
+              } else if (payload.kind === 'started') {
+                report({ stage: 'started' });
+              } else if (payload.kind === 'info') {
+                report({ stage: 'info', text: payload.text });
+                setStatus(payload.text || '');
+              } else if (payload.kind === 'exit') {
+                report({ stage: 'exit', code: payload.code });
+                setStatus(payload.code
+                  ? `已退出（${payload.code}）：若是刚重载过插件或按过停止，重开这个页签即可`
+                  : '已退出（正常结束）');
+              } else if (payload.kind === 'error') {
+                report({ stage: 'error', text: payload.error });
+                setStatus(payload.error);
+              }
+            };
+            source.onerror = () => {
+              report({ stage: 'sse-error', readyState: source ? source.readyState : null });
+              setStatus('连接中断');
+            };
+            // A resize must reach both sides: the renderer redraws, the CLI
+            // re-lays-out its TUI. Only then does the whole pane get used.
+            const refit = () => {
+              if (disposed || !hostRef.current) return;
+              if (fitAddon) {
+                try { fitAddon.fit(); } catch { return; }
+              }
+              if (!id) return;
+              fetch('/dsh-ai-panel/pty-resize', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ id, cols: term.cols, rows: term.rows }),
+              }).catch(() => {});
+            };
+            observer = new window.ResizeObserver(refit);
+            observer.observe(hostRef.current);
+            // Retry the fit a few times: the first one runs before the browser
+            // has finished laying the pane out (the body was just hidden), so
+            // it can compute a screen much shorter than the box — that is what
+            // "the terminal only fills the top half" looks like.
+            [0, 60, 200, 600, 1200].forEach((delay) => setTimeout(refit, delay));
+            // Report the measured geometry back to the host so a wrong pane can
+            // be diagnosed from numbers instead of a screenshot.
+            setTimeout(() => {
+              const host = hostRef.current;
+              if (!host || disposed) return;
+              const wrap = host.closest('.ap-body-wrap');
+              const pane = host.closest('.ap-term');
+              fetch('/dsh-ai-panel/term-geom', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({
+                  cli,
+                  wrapH: wrap ? wrap.getBoundingClientRect().height : null,
+                  paneH: pane ? pane.getBoundingClientRect().height : null,
+                  hostH: host.getBoundingClientRect().height,
+                  hostW: host.getBoundingClientRect().width,
+                  rows: term.rows,
+                  cols: term.cols,
+                  winH: window.innerHeight,
+                }),
+              }).catch(() => {});
+            }, 1500);
+            // If nothing paints for a while, say so instead of leaving the user
+            // on an eternal "连接中…": some TUIs only redraw on first keystroke.
+            setTimeout(() => {
+              if (disposed || frames > 0) return;
+              report({ stage: 'silent' });
+              setStatus('已连上但没有输出（按一下回车试试）');
+            }, 8000);
+          } catch (error) {
+            setStatus(String((error && error.message) || error));
+          }
+        })();
+        return () => {
+          disposed = true;
+          try { if (observer) observer.disconnect(); } catch { /* already gone */ }
+          try { if (source) source.close(); } catch { /* closed */ }
+          if (id) {
+            fetch('/dsh-ai-panel/pty-close', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ id }),
+            }).catch(() => {});
+          }
+          try { if (term) term.dispose(); } catch { /* disposed */ }
+        };
+      }, [cli, session]);
+      return h('div', { className: 'ap-term' },
+        h('div', { className: 'ap-term-bar' },
+          h('span', { className: 'ap-term-dot' }),
+          h('span', null, `${label(cli)} 原生终端 · ${status}`),
+          h('span', { className: 'ap-spacer' }),
+          h('button', {
+            type: 'button',
+            className: `ap-chip${logOpen ? ' is-on' : ''}`,
+            title: 'TUI 用备用屏时鼠标滚不动，这里是可以自由滚动的纯文本回看',
+            onClick: () => setLogOpen((value) => !value),
+          }, logOpen ? '回到终端' : '回看'),
+          h('button', {
+            type: 'button',
+            className: 'ap-chip',
+            title: cli === 'claude'
+              ? '把终端里这段会话的最新对话同步进上面的聊天（终端与聊天是同一个 CLI 会话）'
+              : '这个 agent 的转写格式还没适配，暂时只能同步 claude',
+            disabled: cli !== 'claude' || !session,
+            onClick: async () => {
+              try {
+                const response = await fetch(`/dsh-ai-panel/session?cli=${encodeURIComponent(cli)}&id=${encodeURIComponent(session)}`);
+                const data = await response.json();
+                const incoming = (data.messages || [])
+                  .filter((message) => message && (message.text || '').trim())
+                  .map((message) => ({
+                    role: message.role === 'user' ? 'user' : 'assistant',
+                    text: message.text,
+                    done: true,
+                    fromTerminal: true,
+                  }));
+                if (!incoming.length) { setStatus('终端会话里还没有可同步的对话'); return; }
+                store.patchThread((thread) => {
+                  const seen = new Set(thread.messages.map((message) => `${message.role}:${(message.text || '').slice(0, 80)}`));
+                  const fresh = incoming.filter((message) => !seen.has(`${message.role}:${message.text.slice(0, 80)}`));
+                  return fresh.length ? { ...thread, messages: [...thread.messages, ...fresh] } : thread;
+                });
+                setStatus(`已把终端里 ${incoming.length} 条对话同步过来`);
+              } catch (error) {
+                setStatus(`同步失败：${String((error && error.message) || error)}`);
+              }
+            },
+          }, '同步到对话'),
+          h('button', {
+            type: 'button',
+            className: 'ap-chip',
+            title: '把这段终端文本复制出来',
+            onClick: () => {
+              const text = logRef.current.text;
+              if (!text) return;
+              if (navigator.clipboard?.writeText) { void navigator.clipboard.writeText(text); return; }
+              const area = document.createElement('textarea');
+              area.value = text;
+              document.body.appendChild(area);
+              area.select();
+              try { document.execCommand('copy') } catch { /* ignore */ }
+              area.remove();
+            },
+          }, '复制')),
+        // ★ 终端容器必须一直挂着（display:none 可以），否则 xterm 的 DOM 被卸载，
+        //   切回来就变成一个空白的终端实例。
+        h('div', { className: 'ap-term-host', ref: hostRef, style: logOpen ? { display: 'none' } : undefined }),
+        logOpen
+          ? h('div', { className: 'ap-term-log' }, logText || '（还没有输出）')
+          : null);
+    }
+
+    /**
+     * Everything the CLI did on the way to the answer — tool calls, thinking,
+     * edits — folded into one row. The answer itself stays outside: this is
+     * process, the user reads the result.
+     */
+    function ActivityBlock({ message, live }) {
+      const [open, setOpen] = React.useState(false);
+      const tools = (message.tools || []).map(toolParts);
+      const diffs = message.diffs || [];
+      const todos = tools.map(parseTodos).filter(Boolean).pop() || null;
+      if (tools.length === 0 && diffs.length === 0 && !todos) return null;
+
+      const summary = [];
+      if (tools.length) {
+        // Name the work the way the host UI does ("Bash ×3 · Read ×2"), capped
+        // so a long run still fits on one line.
+        const counts = new Map();
+        for (const tool of tools) counts.set(tool.name, (counts.get(tool.name) ?? 0) + 1);
+        const named = [...counts.entries()].slice(0, 3)
+          .map(([name, count]) => (count > 1 ? `${name} ×${count}` : name));
+        if (counts.size > 3) named.push('…');
+        summary.push(named.join(' · '));
+      }
+      if (diffs.length) summary.push(`${diffs.length} 处改动`);
+      const latest = tools[tools.length - 1];
+
+      return h('div', null,
+      todos ? h(TodoCard, { todos }) : null,
+      h('div', { className: 'ap-act' },
+      h('button', {
+        type: 'button',
+        className: `ap-act-head${open ? ' is-open' : ''}`,
+        onClick: () => setOpen(!open),
+        'aria-expanded': open,
+        title: open ? '收起过程' : '展开过程（工具调用 / 思考 / 改动）',
+      },
+      h('span', { className: 'ap-act-chevron' }, open ? '▾' : '▸'),
+      h('span', { className: 'ap-act-summary' }, summary.join(' · ')),
+      live && latest
+        ? h('span', { className: 'ap-act-live' }, `${latest.name}${latest.detail ? ` · ${latest.detail}` : ''}`)
+        : null),
+      open
+        ? h('div', { className: 'ap-act-body' },
+          tools.length
+            ? h('div', { className: 'ap-act-tools' },
+              tools.map((tool, index) => h('div', { key: index, className: 'ap-tool-row' },
+                h('span', { className: 'ap-tool-glyph' }, toolGlyph(tool.name)),
+                h('span', { className: 'ap-tool-name' }, tool.name),
+                h('span', { className: 'ap-tool-detail' }, tool.detail || '（无参数）'))))
+            : null,
+          diffs.length
+            ? h('div', { className: 'ap-diffs' },
+              diffs.map((diff, index) => h(DiffBlock, { key: index, diff })))
+            : null)
+        : null));
+    }
+
+    /**
+     * A real permission gate: the CLI is not guessing, it is waiting. Pending
+     * cards carry the two buttons; answered ones collapse to one line of verdict.
+     */
+    function ApprovalCard({ item, onDecide }) {
+      const decided = item.decided;
+      if (decided) {
+        const verdict = decided === 'allow' ? '已允许' : decided === 'timeout' ? '超时未回应（按拒绝）' : '已拒绝';
+        return h('div', { className: `ap-approval is-${decided}` },
+          h('span', { className: 'ap-approval-mark' }, decided === 'allow' ? '✓' : '✕'),
+          h('span', { className: 'ap-approval-detail' }, item.detail),
+          h('span', { className: 'ap-approval-state' }, verdict));
+      }
+      return h('div', { className: 'ap-approval is-pending' },
+        h('div', { className: 'ap-approval-head' },
+          h('span', { className: 'ap-approval-mark' }, '?'),
+          h('span', { className: 'ap-approval-title' }, `${item.tool} 请求执行`)),
+        h('div', { className: 'ap-approval-detail' }, item.detail),
+        item.args
+          ? h('details', { className: 'ap-approval-args' },
+            h('summary', null, '完整参数'),
+            h('pre', null, item.args))
+          : null,
+        h('div', { className: 'ap-approval-actions' },
+          h('button', {
+            type: 'button', className: 'ap-approval-btn is-allow', onClick: () => onDecide(item.id, true),
+          }, '允许'),
+          h('button', {
+            type: 'button', className: 'ap-approval-btn is-deny', onClick: () => onDecide(item.id, false),
+          }, '拒绝')));
+    }
+
+    /**
+     * Reasoning, on demand. Closed by default (the answer is what you read),
+     * one click to read how it got there — including while it is still running,
+     * where the header carries the live signal instead of a bare "…".
+     */
+    function ThinkBlock({ text, live }) {
+      const [open, setOpen] = React.useState(false);
+      const value = String(text || '');
+      if (!value && !live) return null;
+      const chars = value.replace(/\s+/g, '').length;
+      const head = !value
+        ? '正在思考…'
+        : live ? `思考中 · ${chars} 字` : `思考过程 · ${chars} 字`;
+      return h('div', { className: 'ap-think-block' },
+        h('button', {
+          type: 'button',
+          className: `ap-think-head${open ? ' is-open' : ''}`,
+          onClick: () => setOpen(!open),
+          'aria-expanded': open,
+          title: open ? '收起思考过程' : '展开思考过程',
+        },
+        h('span', { className: 'ap-think-chevron' }, open ? '▾' : '▸'),
+        h('span', null, head),
+        live ? h('span', { className: 'ap-think-live' }, '· · ·') : null),
+        open && value ? h('div', { className: 'ap-think-body' }, value) : null);
+    }
+
+    // ── Minimal Markdown ────────────────────────────────────────────────────
+    // Both CLIs answer in Markdown (tables, code fences, lists). Dumped as raw
+    // text a table is unreadable, and a Client plugin may not import Harness or
+    // third-party packages, so this is a small self-contained block parser.
+    const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+    const RULE = '1px solid var(--dsw-border, rgba(127,127,127,0.28))';
+    const FAINT = 'var(--dsw-text-muted, #64748b)';
+
+/**
+ * Per-turn actions are icon-only and muted, the way the harness's own turn
+ * actions look: they sit right under the answer, so anything coloured or
+ * wordy competes with the text the user is actually reading.
+ */
+const TURN_ACTION_ICONS = {
+  retry: [
+    h('path', { key: 'a', d: 'M21 12a9 9 0 1 1-3-6.7' }),
+    h('path', { key: 'b', d: 'M21 3v6h-6' }),
+  ],
+  fork: [
+    h('path', { key: 'a', d: 'M6 3v18' }),
+    h('path', { key: 'b', d: 'M6 9h6a4 4 0 0 1 4 4v6' }),
+    h('circle', { key: 'c', cx: 6, cy: 21, r: 1.6 }),
+    h('circle', { key: 'd', cx: 16, cy: 19, r: 1.6 }),
+  ],
+  copy: [
+    h('rect', { key: 'a', x: 9, y: 9, width: 12, height: 12, rx: 2 }),
+    h('path', { key: 'b', d: 'M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1' }),
+  ],
+}
+
+function turnActionIcon(name) {
+  return h('svg', {
+    viewBox: '0 0 24 24',
+    width: 15,
+    height: 15,
+    fill: 'none',
+    stroke: 'currentColor',
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    'aria-hidden': 'true',
+  }, TURN_ACTION_ICONS[name])
+}
+
+    // Bold before italic, and every pair pattern is lazy with a "not this
+    // delimiter" guard so `**粗体里有 *斜体***` still matches as one bold run
+    // instead of stranding a star. Code spans come first so their contents are
+    // never re-parsed.
+    const INLINE_SOURCE = [
+      '`[^`\\n]+`',
+      '\\*\\*(?:(?!\\*\\*)[^\\n])*?\\*\\*',
+      '__(?:(?!__)[^\\n])*?__',
+      '~~(?:(?!~~)[^\\n])*?~~',
+      '\\*(?:(?!\\*)[^\\n])*?\\*',
+      // No single-underscore emphasis: it would eat `some_var_name`.
+      '\\[[^\\]\\n]+\\]\\([^)\\s]+\\)',
+    ].join('|');
+    /** Longest inline run this parser will format; beyond it the text is left alone. */
+    const INLINE_LIMIT = 4000;
+
+    function renderInline(text, keyBase) {
+      const nodes = [];
+      if (text.length > INLINE_LIMIT) return [text];
+      // A fresh matcher per call: nested emphasis recurses, and a shared /g/
+      // matcher would have its lastIndex clobbered by the inner call — which
+      // spins this loop forever and takes the whole renderer down.
+      const pattern = new RegExp(INLINE_SOURCE, 'g');
+      let cursor = 0;
+      let index = 0;
+      let match;
+      while ((match = pattern.exec(text)) !== null) {
+        if (match.index > cursor) nodes.push(text.slice(cursor, match.index));
+        const token = match[0];
+        const key = `${keyBase}-i${index++}`;
+        if (token[0] === '`') {
+          nodes.push(h('code', {
+            key,
+            style: {
+              fontFamily: MONO, fontSize: '12px', padding: '1px 4px', borderRadius: '4px',
+              background: 'rgba(127,127,127,0.18)',
+            },
+          }, token.slice(1, -1)));
+        } else if (token.startsWith('**') || token.startsWith('__')) {
+          nodes.push(h('strong', { key }, renderInline(token.slice(2, -2), key)));
+        } else if (token.startsWith('~~')) {
+          nodes.push(h('s', { key }, renderInline(token.slice(2, -2), key)));
+        } else if (token[0] === '[') {
+          const split = token.indexOf('](');
+          nodes.push(h('a', {
+            key, href: token.slice(split + 2, -1), target: '_blank', rel: 'noreferrer',
+            style: { color: 'inherit', textDecoration: 'underline' },
+          }, token.slice(1, split)));
+        } else {
+          nodes.push(h('em', { key }, renderInline(token.slice(1, -1), key)));
+        }
+        cursor = match.index + token.length;
+      }
+      if (cursor < text.length) nodes.push(text.slice(cursor));
+      return nodes;
+    }
+
+    const splitRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());    const isSeparatorRow = (line) => typeof line === 'string' && /\|/.test(line) && /^[\s:|-]+$/.test(line)
+      && /-/.test(line) && splitRow(line).every((cell) => /^:?-+:?$/.test(cell));
+    const alignsOf = (line) => splitRow(line).map((cell) => (/^:-+:$/.test(cell)
+      ? 'center' : /-+:$/.test(cell) ? 'right' : 'left'));
+
+    function renderMarkdown(source) {
+      const text = String(source ?? '').replace(/\r\n/g, '\n');
+      // A pathological answer must never be able to wedge the renderer.
+      if (text.length > 200000) {
+        return [h('pre', {
+          key: 'raw',
+          style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: MONO, fontSize: '12px' },
+        }, text.slice(0, 200000))];
+      }
+      const lines = text.split('\n');
+      const startsBlock = (index) => {
+        const line = lines[index];
+        if (/^\s*```/.test(line)) return true;
+        if (/^#{1,6}\s+/.test(line)) return true;
+        if (/^\s*([-*_])\1{2,}\s*$/.test(line)) return true;
+        if (/^\s*>/.test(line)) return true;
+        if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) return true;
+        if (/\|/.test(line) && isSeparatorRow(lines[index + 1])) return true;
+        return false;
+      };
+      const cellStyle = (header, align) => ({
+        border: RULE, padding: '4px 8px', textAlign: align || 'left', verticalAlign: 'top',
+        ...(header ? { fontWeight: 600, background: 'rgba(127,127,127,0.12)', whiteSpace: 'nowrap' } : null),
+      });
+
+      const blocks = [];
+      let index = 0;
+      let key = 0;
+      while (index < lines.length) {
+        if (blocks.length > 600) {
+          blocks.push(h('p', { key: 'truncated', style: { margin: 0, color: FAINT } }, '…（内容过长，其余已折叠）'));
+          break;
+        }
+        const line = lines[index];
+        if (!line.trim()) { index++; continue; }
+
+        const fence = line.match(/^\s*```/);
+        if (fence) {
+          const body = [];
+          index++;
+          while (index < lines.length && !/^\s*```/.test(lines[index])) { body.push(lines[index]); index++; }
+          index++;
+          blocks.push(h('pre', {
+            key: `b${key++}`,
+            style: {
+              margin: '0 0 8px', padding: '8px 10px', borderRadius: '6px', overflowX: 'auto',
+              background: 'rgba(127,127,127,0.14)', border: RULE,
+              fontFamily: MONO, fontSize: '12px', lineHeight: '18px',
+            },
+          }, h('code', { style: { fontFamily: 'inherit' } }, body.join('\n'))));
+          continue;
+        }
+
+        const heading = line.match(/^(#{1,6})\s+(.*)$/);
+        if (heading) {
+          const level = Math.min(heading[1].length + 2, 6);
+          blocks.push(h(`h${level}`, {
+            key: `b${key}`,
+            style: { margin: '10px 0 6px', fontSize: level <= 3 ? '15px' : '14px', fontWeight: 700 },
+          }, renderInline(heading[2], `b${key++}`)));
+          index++;
+          continue;
+        }
+
+        if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+          blocks.push(h('hr', { key: `b${key++}`, style: { border: 'none', borderTop: RULE, margin: '10px 0' } }));
+          index++;
+          continue;
+        }
+
+        if (/\|/.test(line) && isSeparatorRow(lines[index + 1])) {
+          const head = splitRow(line);
+          const aligns = alignsOf(lines[index + 1]);
+          index += 2;
+          const rows = [];
+          while (index < lines.length && lines[index].trim() && /\|/.test(lines[index])) {
+            rows.push(splitRow(lines[index]));
+            index++;
+          }
+          const tableKey = `b${key++}`;
+          blocks.push(h('div', { key: tableKey, style: { overflowX: 'auto', margin: '0 0 8px' } },
+            h('table', { style: { borderCollapse: 'collapse', fontSize: '12px', minWidth: '100%' } },
+              h('thead', null, h('tr', null, head.map((cell, cellIndex) => h('th', {
+                key: cellIndex, style: cellStyle(true, aligns[cellIndex]),
+              }, renderInline(cell, `${tableKey}-h${cellIndex}`))))),
+              h('tbody', null, rows.map((row, rowIndex) => h('tr', { key: rowIndex },
+                row.map((cell, cellIndex) => h('td', {
+                  key: cellIndex, style: cellStyle(false, aligns[cellIndex]),
+                }, renderInline(cell, `${tableKey}-${rowIndex}-${cellIndex}`)))))))));
+          continue;
+        }
+
+        if (/^\s*>/.test(line)) {
+          const body = [];
+          while (index < lines.length && /^\s*>/.test(lines[index])) {
+            body.push(lines[index].replace(/^\s*>\s?/, ''));
+            index++;
+          }
+          blocks.push(h('blockquote', {
+            key: `b${key++}`,
+            style: { margin: '0 0 8px', paddingLeft: '10px', borderLeft: `3px solid ${FAINT}`, color: FAINT },
+          }, renderMarkdown(body.join('\n'))));
+          continue;
+        }
+
+        if (/^\s*([-*+]|\d+[.)])\s+/.test(line)) {
+          const ordered = /^\s*\d+[.)]\s+/.test(line);
+          const items = [];
+          while (index < lines.length && /^\s*([-*+]|\d+[.)])\s+/.test(lines[index])) {
+            items.push(lines[index].replace(/^\s*([-*+]|\d+[.)])\s+/, ''));
+            index++;
+          }
+          const listKey = `b${key++}`;
+          blocks.push(h(ordered ? 'ol' : 'ul', {
+            key: listKey, style: { margin: '0 0 8px', paddingLeft: '20px' },
+          }, items.map((item, itemIndex) => h('li', {
+            key: itemIndex, style: { marginBottom: '2px' },
+          }, renderInline(item, `${listKey}-${itemIndex}`)))));
+          continue;
+        }
+
+        const paragraph = [];
+        while (index < lines.length && lines[index].trim() && !startsBlock(index)) {
+          paragraph.push(lines[index]);
+          index++;
+        }
+        const paragraphKey = `b${key++}`;
+        blocks.push(h('p', { key: paragraphKey, style: { margin: '0 0 8px' } },
+          renderInline(paragraph.join('\n'), paragraphKey)));
+      }
+      return blocks;
+    }
+
+    /** Render any panel failure visibly instead of a blank main area. */
+    class Boundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { error: '' };
+      }
+
+      static getDerivedStateFromError(error) {
+        return { error: String((error && error.message) || error) };
+      }
+
+      render() {
+        if (this.state.error) {
+          return h('div', { style: { padding: '20px', color: '#f87171', fontSize: '13px' } },
+            `AI 面板出错：${this.state.error}`);
+        }
+        return this.props.children;
+      }
+    }
+
+    /**
+     * Conversation state lives OUTSIDE the component, keyed by CLI.
+     *
+     * The main column is a keyed slot: switching to another panel unmounts this
+     * one, so React state would be thrown away and coming back would look like
+     * the chat vanished. A module-level store survives the unmount (and, through
+     * localStorage, a page reload), so a conversation is never lost by navigating.
+     */
+    /** One conversation: `key` is panel-local, `sessionId` is the CLI's own id. */
+    function newThread(sessionId = null, title = '') {
+      return {
+        key: `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+        sessionId, title, updatedAt: Date.now(), messages: [],
+      };
+    }
+
+    function createConversationStore(cli) {
+      const STORAGE_KEY = `dsh-ai-panel:${cli}`;
+      const MAX_THREADS = 24;
+      const MAX_MESSAGES = 200;
+      const settle = (thread) => ({
+        ...thread,
+        messages: thread.messages.slice(-MAX_MESSAGES).map((message) => ({ ...message, done: true })),
+      });
+      const blank = () => {
+        const thread = newThread();
+        return { threads: [thread], activeKey: thread.key, input: '', busy: false, model: '', permission: '', thinking: '', queue: [] };
+      };
+      const restore = () => {
+        try {
+          const raw = window.localStorage.getItem(STORAGE_KEY);
+          if (!raw) return blank();
+          const saved = JSON.parse(raw);
+          // Older builds stored one conversation flat; migrate it into a thread.
+          if (Array.isArray(saved.messages)) {
+            const thread = settle({ ...newThread(saved.sessionId || null), messages: saved.messages });
+            return { threads: [thread], activeKey: thread.key, input: '', busy: false, model: '', permission: '', thinking: '', queue: [] };
+          }
+          const threads = (Array.isArray(saved.threads) ? saved.threads : [])
+            .filter((thread) => thread && Array.isArray(thread.messages))
+            .slice(0, MAX_THREADS)
+            .map((thread) => settle({
+              key: typeof thread.key === 'string' && thread.key ? thread.key : newThread().key,
+              sessionId: thread.sessionId ?? null,
+              title: thread.title ?? '',
+              updatedAt: thread.updatedAt ?? Date.now(),
+              messages: thread.messages,
+            }));
+          if (threads.length === 0) return blank();
+          const activeKey = threads.some((thread) => thread.key === saved.activeKey)
+            ? saved.activeKey : threads[0].key;
+          return {
+            threads,
+            activeKey,
+            input: '',
+            busy: false,
+            model: typeof saved.model === 'string' ? saved.model : '',
+            permission: typeof saved.permission === 'string' ? saved.permission : '',
+            thinking: typeof saved.thinking === 'string' ? saved.thinking : '',
+            queue: Array.isArray(saved.queue) ? saved.queue.filter((item) => item && typeof item.text === 'string').slice(-20) : [],
+          };
+        } catch {
+          return blank();
+        }
+      };
+
+      const derive = (current) => {
+        const active = current.threads.find((thread) => thread.key === current.activeKey) ?? current.threads[0];
+        return {
+          threads: current.threads,
+          activeKey: active.key,
+          input: current.input,
+          busy: current.busy,
+          model: current.model,
+          permission: current.permission,
+          thinking: current.thinking,
+          queue: current.queue,
+          messages: active.messages,
+          sessionId: active.sessionId,
+          title: active.title,
+        };
+      };
+
+      let state = restore();
+      let snapshot = derive(state);
+      const listeners = new Set();
+      const commit = () => {
+        snapshot = derive(state);
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            threads: state.threads.map(({ key, sessionId, title, updatedAt, messages }) => ({
+              key, sessionId, title, updatedAt, messages,
+            })),
+            activeKey: state.activeKey,
+            model: state.model,
+            permission: state.permission,
+            thinking: state.thinking,
+            queue: state.queue,
+          }));
+        } catch {
+          // A full or blocked storage only costs history, never the panel.
+        }
+        for (const listener of listeners) listener();
+      };
+      return {
+        get: () => snapshot,
+        set: (patch) => {
+          state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
+          commit();
+        },
+        /** Replace the open conversation from `fn(thread) -> thread`. */
+        patchThread: (fn) => {
+          state = {
+            ...state,
+            threads: state.threads.map((thread) => (thread.key === state.activeKey
+              ? { ...fn(thread), updatedAt: Date.now() } : thread)),
+          };
+          commit();
+        },
+        startThread: () => {
+          const thread = newThread();
+          state = { ...state, threads: [thread, ...state.threads].slice(0, MAX_THREADS), activeKey: thread.key };
+          commit();
+        },
+        addThread: (thread) => {
+          state = { ...state, threads: [thread, ...state.threads].slice(0, MAX_THREADS), activeKey: thread.key };
+          commit();
+        },
+        openThread: (key) => {
+          state = { ...state, activeKey: key };
+          commit();
+        },
+        /** Drop one conversation; the panel always keeps at least one open. */
+        removeThread: (key) => {
+          const left = state.threads.filter((thread) => thread.key !== key);
+          if (left.length === 0) {
+            const thread = newThread();
+            state = { ...state, threads: [thread], activeKey: thread.key };
+          } else {
+            state = {
+              ...state,
+              threads: left,
+              activeKey: state.activeKey === key ? left[0].key : state.activeKey,
+            };
+          }
+          commit();
+        },
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      };
+    }
+
+    const STORES = {
+  claude: createConversationStore('claude'),
+  codex: createConversationStore('codex'),
+  hermes: createConversationStore('hermes'),
+  pi: createConversationStore('pi'),
+  openclaw: createConversationStore('openclaw'),
+  opencode: createConversationStore('opencode'),
+};
+
+    /**
+     * ★ 全局样式（不跟面板走）。
+     *
+     * PANEL_CSS 是作为 <style> 元素渲染在**面板组件内部**的 ⇒ 面板不在（比如你点回
+     * 主对话）它整份就跟着消失。而侧栏图标上的状态点、以及「谁在飞」浮标都活在面板
+     * 之外 —— 一旦样式没了，它们就退化成没定位、没颜色的空 span，等于隐形
+     * （这正是「点开某个面板/切到主对话就看不到谁在干活」的最后一块拼图：
+     *  遥测里 .ap-side 的 computed display 是 `block` 而不是 `inline-flex`，
+     *  说明当时应用的并不是我们这份 CSS）。
+     *
+     * 所以：凡是画在面板之外的东西，它的样式一律提到这里，注入到 document.head
+     * 且只注入一次，跟面板的挂载/卸载无关。
+     */
+    const GLOBAL_CSS = `
+.ap-side{position:relative;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px}
+.ap-side.is-busy > svg, .ap-side.is-busy > img{animation:ap-pulse 1.1s ease-in-out infinite}
+.ap-side-ring{position:absolute;right:-1px;top:-1px;width:7px;height:7px;border-radius:50%;background:#22d3ee;border:1px solid rgba(0,0,0,.6);box-shadow:0 0 0 1px rgba(255,255,255,.8),0 0 5px rgba(34,211,238,.95);animation:ap-pulse 1.1s ease-in-out infinite;pointer-events:none}
+.ap-side-float{position:fixed;z-index:2147483000;width:14px;height:14px;border-radius:50%;border:1.8px solid transparent;border-top-color:#38bdf8;border-right-color:rgba(56,189,248,.45);animation:ap-spin .85s linear infinite;pointer-events:none;filter:drop-shadow(0 0 3px rgba(56,189,248,.55))}
+.ap-hud{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:2147482000;display:none;flex-direction:column;gap:6px;align-items:center;pointer-events:none}
+.ap-hud-chip{display:flex;align-items:center;gap:7px;padding:6px 11px 6px 9px;border-radius:999px;font-size:11.5px;line-height:1;color:var(--dsw-text-primary,#e2e8f0);background:var(--dsw-bg-surface,rgba(24,24,27,.94));border:1px solid rgba(56,189,248,.45);box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 0 1px rgba(56,189,248,.08)}
+.ap-hud-dot{width:8px;height:8px;border-radius:50%;border:1.6px solid rgba(56,189,248,.3);border-top-color:#38bdf8;animation:ap-spin .85s linear infinite}
+.ap-hud-chip b{font-weight:600;letter-spacing:.02em}
+.ap-hud-time{opacity:.62;font-variant-numeric:tabular-nums}
+@keyframes ap-spin{to{transform:rotate(360deg)}}
+@keyframes ap-pulse{0%,100%{opacity:.28}50%{opacity:.85}}
+`;
+
+    /**
+     * 把 GLOBAL_CSS 注入 head，只注入一次。插件被卸载时宿主会连同 style 一起清掉，
+     * 所以 apply() 每次都会调一遍（有 id 就跳过）。
+     */
+    function ensureGlobalCss() {
+      if (typeof document === 'undefined' || !document.head) return
+      let tag = document.getElementById('dsh-ai-panel-global-css')
+      if (!tag) {
+        tag = document.createElement('style')
+        tag.id = 'dsh-ai-panel-global-css'
+        document.head.appendChild(tag)
+      }
+      if (tag.textContent !== GLOBAL_CSS) tag.textContent = GLOBAL_CSS
+    }
+
+    /** Panel styling. Rendered as a <style> element, so it leaves with the panel. */
+    const PANEL_CSS = `
+.ap-panel{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;height:100%;overflow:hidden;font-size:13px;color:var(--dsw-text-primary,#e2e8f0)}
+.ap-head{display:flex;align-items:center;gap:10px;padding:12px 18px;flex:0 0 auto;border-bottom:1px solid var(--dsw-border,rgba(127,127,127,.22))}
+.ap-icon{width:22px;height:22px;border-radius:6px;object-fit:contain;flex:0 0 auto}
+.ap-title{font-weight:650;font-size:13.5px;letter-spacing:.2px}
+.ap-statusline{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;width:calc(100% - 80px);max-width:calc(var(--ap-content,912px) - 80px);margin:0 auto 10px;padding:0;box-sizing:border-box;font-size:11px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-status{font-size:11.5px;color:var(--dsw-text-secondary,#94a3b8);padding:2px 9px;border-radius:999px;background:rgba(127,127,127,.12)}
+.ap-ver{font-size:10px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,monospace;opacity:.8}
+/* The console's own name: small and quiet, it is a signature, not a heading. */
+.ap-brand{flex:0 0 auto;font-size:10.5px;letter-spacing:.12em;color:var(--dsw-text-muted,#64748b);opacity:.75;padding:1px 7px;border:1px solid var(--dsw-border,rgba(127,127,127,.22));border-radius:999px}
+/* 体检：把「为什么这个 agent 用不了」说清楚，而不是甩一段报错。
+   ★ 它是盖在对话上的一层浮层（.ap-body-wrap 是 relative），不是行内的一个
+   flex 兄弟 —— 早先那样写会把它塞进横向 flex 里，直接把对话挤成一条窄栏。 */
+.ap-health{position:absolute;top:6px;left:0;right:0;margin:0 auto;z-index:6;width:calc(100% - 80px);max-width:calc(var(--ap-content,912px) - 80px);box-sizing:border-box;padding:8px 10px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));border-radius:10px;background:var(--dsw-bg-surface,#151b23);box-shadow:0 10px 28px rgba(0,0,0,.35);display:flex;flex-direction:column;gap:4px;max-height:60%;overflow:auto}
+.ap-health-line{font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
+.ap-health-line.is-bad{color:#f87171}
+.ap-health-row{display:flex;align-items:baseline;gap:8px;font-size:11.5px;line-height:1.7;min-width:0}
+.ap-health-dot{flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:#64748b}
+.ap-health-dot.is-ok{background:#4ade80}
+.ap-health-dot.is-bad{background:#f87171}
+.ap-health-dot.is-warn{background:#fbbf24}
+.ap-health-name{flex:0 0 auto;min-width:74px;color:var(--dsw-text-primary,#e2e8f0)}
+.ap-health-ver{flex:0 0 auto;min-width:64px;color:var(--dsw-text-secondary,#94a3b8);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-health-hint{flex:1 1 auto;min-width:0;color:var(--dsw-text-muted,#64748b);word-break:break-word}
+.ap-health-bot{flex:0 0 auto;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
+.ap-health-hint.is-bad{color:#f87171}
+.ap-health-mem{flex:0 0 auto;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10.5px;color:#38bdf8;opacity:.85}
+.ap-health-row.is-self{background:rgba(127,127,127,.10);border-radius:6px;padding:0 4px;margin:0 -4px}
+/* Chip badge: closed-state signal, so "someone is working / broken" needs no click. */
+.ap-chip-dot{display:none;width:6px;height:6px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.ap-chip-dot.work{display:inline-block;background:#38bdf8;animation:ap-pulse 1.2s ease-in-out infinite}
+.ap-chip-dot.bad{display:inline-block;background:#f87171}
+.ap-health-dot.is-work{background:#38bdf8;animation:ap-pulse 1.2s ease-in-out infinite}
+/* L2：自动任务与主动汇报 */
+.ap-bots{margin-top:6px;padding-top:6px;border-top:1px solid var(--dsw-border,rgba(127,127,127,.18));display:flex;flex-direction:column;gap:4px}
+.ap-bots-head{display:flex;align-items:center;justify-content:space-between;font-size:11px;letter-spacing:.06em;color:var(--dsw-text-muted,#64748b)}
+.ap-bot-row{display:flex;align-items:baseline;gap:8px;font-size:11.5px;min-width:0}
+.ap-bot-actions{margin-left:auto;display:flex;gap:6px;flex:0 0 auto}
+.ap-bot-inbox{margin-top:4px;display:flex;flex-direction:column;gap:2px}
+/* L3：角色与记忆的编辑块 */
+.ap-persona{margin-top:6px;padding-top:6px;border-top:1px solid var(--dsw-border,rgba(127,127,127,.18));display:flex;flex-direction:column;gap:5px}
+.ap-persona-text{width:100%;box-sizing:border-box;resize:vertical;font:inherit;font-size:11.5px;line-height:1.6;color:var(--dsw-text-primary,#e2e8f0);background:var(--dsw-specific-input-major,rgba(127,127,127,.10));border:1px solid var(--dsw-border,rgba(127,127,127,.26));border-radius:8px;padding:6px 8px;outline:none}
+.ap-persona-text:focus{border-color:var(--ap-tint-line,rgba(127,127,127,.5))}
+/* 主动汇报：它是它自己跑出来的，标一下，免得被误读成你问出来的。 */
+.ap-proactive{display:inline-block;margin:0 0 6px;padding:1px 7px;border-radius:999px;border:1px solid rgba(56,189,248,.5);color:#38bdf8;font-size:10.5px;letter-spacing:.08em}
+.ap-actions{margin-left:auto;display:flex;gap:6px}
+.ap-chip{padding:4px 11px;border-radius:8px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:transparent;color:inherit;font:inherit;font-size:12px;cursor:pointer;transition:background .15s}
+.ap-chip:hover{background:rgba(127,127,127,.16)}
+.ap-chip.is-on{background:rgba(127,127,127,.22)}
+.ap-drawer{flex:0 0 auto;max-height:44%;overflow:auto;padding:6px 0 10px;border-bottom:1px solid var(--dsw-border,rgba(127,127,127,.22));background:rgba(127,127,127,.05)}
+.ap-body-wrap{flex:1 1 0;min-height:0;position:relative;display:flex;overflow:hidden}
+.ap-body{flex:1 1 0;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:22px 0;display:flex;flex-direction:column;gap:16px;overflow-anchor:none}
+/* One readable column, like the host's chat. Every row of the transcript AND the
+   composer below it use this exact same box (same width formula, same 16px
+   side gutters, both centred in the same left column), so the message column and
+   the input card can never drift apart whatever the rail or the window does. */
+.ap-body > .ap-turn{width:calc(100% - 80px);max-width:calc(var(--ap-content,912px) - 80px);margin:0 auto;padding:0;box-sizing:border-box}
+.ap-jump{position:absolute;right:18px;bottom:14px;padding:6px 12px;border-radius:999px;border:1px solid var(--ap-tint-line);background:rgba(127,127,127,.18);color:var(--dsw-text-primary,#e2e8f0);font-size:12px;font-weight:600;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.3);z-index:2}
+.ap-body::-webkit-scrollbar{width:9px}
+.ap-body::-webkit-scrollbar-thumb{background:rgba(127,127,127,.3);border-radius:9px}
+.ap-empty{margin:auto;text-align:center;color:var(--dsw-text-muted,#64748b);font-size:13px;padding:0 20px;width:100%;max-width:560px;box-sizing:border-box}
+.ap-empty-title{font-weight:600;font-size:18px;color:var(--dsw-text-primary,#e2e8f0);margin-bottom:8px}
+.ap-empty-good{font-size:13px;line-height:1.75;margin-bottom:18px;color:var(--dsw-text-secondary,#94a3b8)}
+.ap-ex-list{display:flex;flex-direction:column;gap:10px;align-items:stretch;margin:0 auto 16px}
+.ap-ex{font:inherit;font-size:13.5px;line-height:1.6;text-align:left;padding:11px 14px;border-radius:10px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.28));background:rgba(127,127,127,.07);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-ex:hover{background:rgba(127,127,127,.15);border-color:var(--ap-tint-line,rgba(127,127,127,.5))}
+.ap-empty-tip{font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
+/* 起手式：不会写提示词的人点一下就有骨架 */
+.ap-quick{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px 0}
+.ap-quick-chip{font:inherit;font-size:12px;padding:4px 11px;border-radius:999px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.34));background:rgba(127,127,127,.09);color:var(--dsw-text-secondary,#94a3b8)}
+.ap-quick-chip:hover:not(:disabled){background:rgba(127,127,127,.18);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-quick-chip:disabled{opacity:.45;cursor:default}
+/* 报错气泡：人话结论 + 建议，原始报错折叠 */
+.ap-err-title{font-weight:600}
+.ap-err-fix{margin-top:3px;color:var(--dsw-text-secondary,#94a3b8)}
+.ap-err-raw{margin-top:5px}
+.ap-err-raw summary{cursor:pointer;font-size:11px;opacity:.8}
+.ap-err-raw pre{margin:4px 0 0;max-height:160px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:11px;line-height:1.55;opacity:.9}
+/* 总览首页：六家各一张卡。上下各一个弹性占位，内容不足时把整块推到中间，
+   内容超高时占位塌成 0（不会像 justify-content:center 那样把顶部裁掉）。 */
+.ap-home{flex:1 1 0;min-width:0;overflow:auto;padding:28px 28px 34px;display:flex;flex-direction:column;gap:18px}
+.ap-home::before,.ap-home::after{content:'';flex:1 1 0;min-height:0}
+.ap-home-head{display:flex;align-items:flex-start;gap:16px;width:100%;max-width:1120px;margin:0 auto}
+.ap-home-headtext{display:flex;flex-direction:column;gap:6px;min-width:0}
+.ap-home-go{margin-left:auto;flex:0 0 auto}
+.ap-home-title{font-size:20px;font-weight:600;color:var(--dsw-text-primary,#e2e8f0)}
+.ap-home-sub{font-size:13px;line-height:1.7;color:var(--dsw-text-secondary,#94a3b8)}
+.ap-home-hint{padding:7px 10px;border-radius:8px;font-size:12px;border:1px solid rgba(248,113,113,.4);background:rgba(248,113,113,.1);color:#fca5a5;width:100%;max-width:1120px;margin:0 auto;box-sizing:border-box}
+.ap-home-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;width:100%;max-width:1120px;margin:0 auto}
+.ap-home-card{display:flex;flex-direction:column;gap:8px;text-align:left;font:inherit;padding:14px 16px;border-radius:12px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.26));background:rgba(127,127,127,.06);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-home-card:hover{background:rgba(127,127,127,.13);border-color:var(--ap-tint-line,rgba(127,127,127,.5))}
+.ap-home-card.is-self{border-color:var(--ap-tint-line,rgba(127,127,127,.55))}
+.ap-home-card.is-off{opacity:.8}
+.ap-home-card-top{display:flex;align-items:center;gap:8px}
+.ap-home-icon{flex:0 0 auto;width:20px;height:20px;border-radius:5px;object-fit:contain}
+.ap-home-name{font-size:14.5px;font-weight:600}
+.ap-home-state{margin-left:auto;font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
+.ap-home-good{font-size:12.5px;line-height:1.7;color:var(--dsw-text-secondary,#94a3b8)}
+.ap-home-bad{font-size:11.5px;line-height:1.6;color:#fca5a5}
+.ap-turn{display:flex}
+.ap-col{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%}
+.ap-turn.is-user .ap-col{align-items:flex-end}
+.ap-turn.is-user{justify-content:flex-end}
+.ap-bubble{border-radius:12px;padding:10px 13px;font-size:13px;line-height:1.68;word-break:break-word;overflow-wrap:anywhere}
+.ap-bubble.is-user{max-width:86%;background:var(--ap-tint-soft);border:1px solid var(--ap-tint-line);white-space:pre-wrap}
+.ap-bubble.is-assistant{max-width:93%;background:var(--dsw-bg-surface,rgba(127,127,127,.06));border:1px solid var(--dsw-border,rgba(127,127,127,.2))}
+.ap-act{display:flex;flex-direction:column;gap:6px;margin:0 0 10px}
+.ap-act-head{display:flex;align-items:center;gap:6px;width:100%;padding:4px 8px;border:1px solid var(--dsw-border,rgba(127,127,127,.18));border-radius:8px;background:rgba(127,127,127,.07);color:var(--dsw-text-secondary,#94a3b8);font:inherit;font-size:11.5px;cursor:pointer;text-align:left}
+.ap-act-head:hover{background:rgba(127,127,127,.14)}
+.ap-act-head.is-open{border-color:var(--ap-tint-line,rgba(127,127,127,.4))}
+.ap-act-chevron{flex:0 0 auto;width:10px;color:var(--ap-tint);font-size:10px;line-height:1}
+.ap-act-summary{flex:0 0 auto;white-space:nowrap}
+.ap-act-live{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px}
+.ap-act-body{display:flex;flex-direction:column;gap:8px;padding:6px 10px;border-left:1px solid var(--dsw-border,rgba(127,127,127,.2));margin-left:6px}
+.ap-act-label{font-size:10.5px;letter-spacing:.04em;color:var(--dsw-text-muted,#64748b);margin-bottom:2px}
+.ap-act-think-text{font-size:11.5px;line-height:1.7;color:var(--dsw-text-secondary,#94a3b8);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto}
+.ap-act-tools{display:flex;flex-direction:column;gap:2px}
+/* Reasoning: folded by default, readable in one click (its own row, not buried
+   inside the tool fold, because "how did it think" is a different question). */
+.ap-think-block{margin:0 0 8px}
+.ap-think-head{display:flex;align-items:center;gap:6px;padding:2px 0;border:0;background:none;color:var(--dsw-text-muted,#64748b);font:inherit;font-size:11.5px;cursor:pointer;text-align:left}
+.ap-think-head:hover,.ap-think-head.is-open{color:var(--dsw-text-secondary,#94a3b8)}
+.ap-think-chevron{flex:0 0 auto;width:10px;font-size:10px;line-height:1;color:var(--ap-tint)}
+.ap-think-live{letter-spacing:2px;opacity:.7;animation:ap-pulse 1.4s ease-in-out infinite}
+.ap-think-body{margin:4px 0 2px;padding:8px 10px;border-left:2px solid var(--ap-tint-line,rgba(127,127,127,.4));border-radius:0 8px 8px 0;background:rgba(127,127,127,.06);color:var(--dsw-text-secondary,#94a3b8);font-size:12px;line-height:1.72;white-space:pre-wrap;word-break:break-word;max-height:340px;overflow:auto}
+@keyframes ap-pulse{0%,100%{opacity:.28}50%{opacity:.85}}
+/* Permission gate: the CLI is parked until this card is answered. */
+.ap-approval{display:flex;flex-wrap:wrap;gap:6px 8px;align-items:center;margin:0 0 8px;padding:8px 10px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));border-radius:10px;background:rgba(127,127,127,.08)}
+.ap-approval.is-pending{border-color:var(--ap-tint-line,rgba(127,127,127,.5))}
+.ap-approval-head{display:flex;align-items:center;gap:6px}
+.ap-approval-mark{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;opacity:.9}
+.ap-approval.is-allow .ap-approval-mark{color:#4ade80}
+.ap-approval.is-deny .ap-approval-mark,.ap-approval.is-timeout .ap-approval-mark{color:#f87171}
+.ap-approval-title{font-size:12px;font-weight:600;color:var(--dsw-text-primary,#e2e8f0)}
+.ap-approval-detail{flex:1 1 100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;color:var(--dsw-text-secondary,#94a3b8);word-break:break-all}
+.ap-approval-state{margin-left:auto;flex:0 0 auto;font-size:11px;color:var(--dsw-text-muted,#64748b)}
+.ap-approval-args{flex:1 1 100%;font-size:11px;color:var(--dsw-text-muted,#64748b)}
+.ap-approval-args summary{cursor:pointer;outline:none}
+.ap-approval-args pre{margin:4px 0 0;max-height:180px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-size:11px;line-height:1.6}
+.ap-approval-actions{display:flex;gap:8px;margin-left:auto}
+.ap-approval-btn{font:inherit;font-size:11.5px;padding:3px 14px;border-radius:7px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.4));background:rgba(127,127,127,.12);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-approval-btn.is-allow:hover{background:rgba(74,222,128,.18);border-color:rgba(74,222,128,.5)}
+.ap-approval-btn.is-deny:hover{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.5)}
+/* Working indicator: in the panel header (next to the agent's name) and in the
+   sidebar row's icon slot, which is the only part of that row a plugin owns. */
+.ap-work-spin{flex:0 0 auto;width:11px;height:11px;border-radius:50%;border:1.6px solid rgba(127,127,127,.35);border-top-color:var(--dsw-text-primary,#e2e8f0);animation:ap-spin .85s linear infinite}
+.ap-side{position:relative;display:inline-flex;align-items:center;justify-content:center;width:16px;height:16px}
+/* 忙碌时：图标本身呼吸 + 一枚实心亮点压在图标右上角。
+   ★ 从「细弧线」改成「实心点 + 双向描边」：遥测得环确实在屏幕上（16×16、可见、没被盖），
+     而选中那一行宿主会换底色/外观 ⇒ 青色细弧在那层底上等于消失。
+     实心点配「暗描边 + 亮描边」，深底浅底都不会糊掉。 */
+.ap-side.is-busy > svg, .ap-side.is-busy > img{animation:ap-pulse 1.1s ease-in-out infinite}
+.ap-side-ring{position:absolute;right:-1px;top:-1px;width:7px;height:7px;border-radius:50%;background:#22d3ee;border:1px solid rgba(0,0,0,.6);box-shadow:0 0 0 1px rgba(255,255,255,.8),0 0 5px rgba(34,211,238,.95);animation:ap-pulse 1.1s ease-in-out infinite;pointer-events:none}
+/* 兜底浮标：图标格被宿主换掉/裁成 0 可见面积时，转环改画到 body 上（fixed，锚定整行右侧），
+   这样「点开该面板转圈就没」不再取决于宿主怎么渲染那一行。 */
+.ap-side-float{position:fixed;z-index:2147483000;width:14px;height:14px;border-radius:50%;border:1.8px solid transparent;border-top-color:#38bdf8;border-right-color:rgba(56,189,248,.45);animation:ap-spin .85s linear infinite;pointer-events:none;filter:drop-shadow(0 0 3px rgba(56,189,248,.55))}
+/* 塔台的「谁在飞」：不依赖侧栏那一行（那行归宿主，我们只借了个图标位），
+   也不放在右下角（那里和输入框/状态栏挤在一起容易看不见）——
+   直接钉在窗口右上、内容区之外的空档里：点进任何面板、甚至回到主对话，都看得见谁在干活。 */
+.ap-hud{position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:2147482000;display:none;flex-direction:column;gap:6px;align-items:center;pointer-events:none}
+.ap-hud-chip{display:flex;align-items:center;gap:7px;padding:6px 11px 6px 9px;border-radius:999px;font-size:11.5px;line-height:1;color:var(--dsw-text-primary,#e2e8f0);background:var(--dsw-bg-surface,rgba(24,24,27,.94));border:1px solid rgba(56,189,248,.45);box-shadow:0 8px 24px rgba(0,0,0,.35),0 0 0 1px rgba(56,189,248,.08)}
+.ap-hud-dot{width:8px;height:8px;border-radius:50%;border:1.6px solid rgba(56,189,248,.3);border-top-color:#38bdf8;animation:ap-spin .85s linear infinite}
+.ap-hud-chip b{font-weight:600;letter-spacing:.02em}
+.ap-hud-time{opacity:.62;font-variant-numeric:tabular-nums}
+@keyframes ap-spin{to{transform:rotate(360deg)}}
+.ap-tool-row{display:flex;gap:8px;font-size:11px;line-height:1.7;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;min-width:0}
+/* Plan / to-do card: the agent's own checklist, in the panel's own skin. */
+.ap-todo{border:1px solid var(--dsw-border,rgba(127,127,127,.22));border-radius:10px;background:rgba(127,127,127,.05);padding:8px 10px;margin:0 0 8px;display:flex;flex-direction:column;gap:3px}
+.ap-todo-head{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;letter-spacing:.06em;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin-bottom:2px}
+.ap-todo-count{opacity:.8}
+.ap-todo-item{display:flex;gap:7px;font-size:12px;line-height:1.65;color:var(--dsw-text-secondary,#94a3b8)}
+.ap-todo-mark{flex:0 0 12px;text-align:center;color:var(--dsw-text-muted,#64748b)}
+.ap-todo-item.is-doing{color:var(--dsw-text-primary,#e2e8f0)}
+.ap-todo-item.is-doing .ap-todo-mark{color:#fbbf24}
+.ap-todo-item.is-done{color:var(--dsw-text-muted,#64748b);text-decoration:line-through;text-decoration-color:rgba(127,127,127,.5)}
+.ap-todo-item.is-done .ap-todo-mark{color:#4ade80}
+.ap-tool-glyph{flex:0 0 auto;width:16px;text-align:center;color:var(--dsw-text-muted,#64748b);opacity:.9}
+.ap-tool-name{flex:0 0 auto;color:var(--ap-tint)}
+.ap-tool-detail{flex:1 1 auto;min-width:0;color:var(--dsw-text-muted,#64748b);white-space:pre-wrap;word-break:break-all}
+.ap-act-body .ap-diffs{margin-top:0}
+.ap-err{margin-top:7px;font-size:11.5px;color:#f87171}
+.ap-notice{margin-top:6px;font-size:11px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-foot{margin-top:7px;text-align:right;font-size:11px;color:var(--dsw-text-muted,#64748b)}
+.ap-md>:first-child{margin-top:0}
+.ap-md>:last-child{margin-bottom:0}
+.ap-md a{color:var(--ap-tint)}
+.ap-diffs{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.ap-diff{border:1px solid var(--dsw-border,rgba(127,127,127,.25));border-radius:8px;overflow:hidden;background:rgba(127,127,127,.06)}
+.ap-diff-head{display:flex;align-items:center;gap:10px;padding:6px 10px;cursor:pointer;font-size:11.5px;border-bottom:1px solid var(--dsw-border,rgba(127,127,127,.18))}
+.ap-diff-head:hover{background:rgba(127,127,127,.1)}
+.ap-diff-path{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-diff-stat{color:var(--dsw-text-muted,#64748b);white-space:nowrap}
+.ap-diff-toggle{color:var(--ap-tint);white-space:nowrap}
+.ap-diff-body{margin:0;padding:6px 0;overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.6}
+.ap-diff-line{padding:0 10px;white-space:pre}
+.ap-diff-line.is-add{background:rgba(74,222,128,.14);color:#86efac}
+.ap-diff-line.is-del{background:rgba(248,113,113,.14);color:#fca5a5}
+.ap-diff-line.is-same{color:var(--dsw-text-muted,#64748b)}
+.ap-compose{flex:0 0 auto;padding:10px 18px 14px;border-top:1px solid var(--dsw-border,rgba(127,127,127,.22));display:flex;flex-direction:column;gap:8px}
+.ap-controls{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;font-size:11.5px;color:var(--dsw-text-muted,#64748b);min-width:0}
+.ap-label{white-space:nowrap;flex:0 0 auto}
+.ap-model{width:220px;max-width:min(48vw,320px);min-width:0;padding:4px 8px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;text-overflow:ellipsis;cursor:pointer}
+.ap-model-input{cursor:text;width:200px}
+.ap-note{flex:1 1 120px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.ap-perm{min-width:0;max-width:170px}
+.ap-perm{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:210px}
+.ap-model:focus{outline:none;border-color:var(--ap-tint)}
+.ap-model option,.ap-perm option{background:var(--dsw-bg-surface,#151b23);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-think{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:150px}
+.ap-row2{display:flex;gap:8px;align-items:flex-end}
+.ap-textarea{flex:1 1 auto;resize:none;padding:9px 11px;border-radius:9px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-bg-surface,rgba(127,127,127,.06));color:inherit;font:inherit;font-size:13px;line-height:1.55;box-sizing:border-box;transition:border-color .15s}
+.ap-textarea:focus{outline:none;border-color:var(--ap-tint)}
+.ap-compose .ap-textarea{border:none;background:none;padding:6px 10px 2px;min-height:46px;max-height:180px;font-size:13.5px;line-height:1.6}
+.ap-compose .ap-textarea:focus{outline:none;border:none}
+.ap-send{margin-left:auto;flex:0 0 auto;width:30px;height:30px;display:inline-flex;align-items:center;justify-content:center;padding:0;border-radius:50%;border:none;font:inherit;font-size:15px;font-weight:600;cursor:pointer;background:var(--dsw-text-primary,#e2e8f0);color:var(--dsw-bg,#0b1020);transition:opacity .15s}
+.ap-send-square{width:9px;height:9px;border-radius:2px;background:currentColor;display:block}
+.ap-send:hover:enabled{filter:brightness(1.08)}
+.ap-send:disabled{background:rgba(127,127,127,.28);color:rgba(255,255,255,.45);cursor:default}
+.ap-send.is-stop{background:rgba(248,113,113,.9);color:#1a1010}
+/* One visual language for all five agents: they should read exactly like the
+   host's own chat. Identity comes from the header icon, not from font tricks. */
+.ap-panel{--ap-radius:10px;--ap-content:var(--dsh-chat-content-width,912px)}
+/* The left column owns the transcript, the composer and the status line, so all
+   three are centred against the same box — the rail is a sibling, not an offset. */
+.ap-left{flex:1 1 auto;min-width:0;min-height:0;display:flex;flex-direction:column}
+.ap-textarea,.ap-send{border-radius:var(--ap-radius,9px)}
+/* Structure: the assistant answers on the canvas (official-app style); only a
+   user turn gets a card. The right rail is the panel's own detail column. */
+.ap-bubble.is-assistant{background:transparent;border:none;border-radius:0;padding:2px 0;max-width:100%;font-size:13.5px;line-height:1.72}
+.ap-bubble.is-user{max-width:78%;border-radius:14px;padding:9px 13px}
+.ap-main{flex:1 1 auto;min-width:0;display:flex;min-height:0}
+.ap-rail{flex:0 0 286px;min-width:0;border-left:1px solid var(--dsw-border,rgba(127,127,127,.22));padding:14px;overflow:auto;display:flex;flex-direction:column;gap:12px;background:rgba(127,127,127,.03)}
+.ap-rail-title{font-size:10.5px;letter-spacing:.08em;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-threads{display:flex;flex-direction:column;gap:2px;margin:2px 0 4px}
+.ap-thread{display:flex;align-items:center;gap:8px;padding:4px 6px;border:none;border-radius:6px;background:none;color:var(--dsw-text-secondary,#94a3b8);font:inherit;font-size:11.5px;text-align:left;cursor:pointer}
+.ap-thread:hover{background:rgba(127,127,127,.12);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-thread.is-on{background:rgba(127,127,127,.16);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-thread-bar{flex:0 0 auto;width:12px;height:2px;border-radius:1px;background:currentColor;opacity:.6}
+.ap-thread.is-on .ap-thread-bar{opacity:1}
+.ap-thread-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Width handles: two 10px col-resize strips just outside the content column,
+   exactly like the host's transcript. They are invisible on purpose — the
+   cursor is the affordance — and they sit in the wrap (not the scrollport, so
+   they never extend the scroll range). */
+/* ★ 拖动条：命中区收到 8px，并整体再往外挪 12px —— 否则它紧贴内容左沿，
+   想从第一个字开始选词时鼠标一落就被它当成「拖宽度」。留出的 12px 空隙就是给选词用的。 */
+.ap-grip{position:absolute;top:0;bottom:0;z-index:3;cursor:col-resize;width:8px}
+/* 终端模式下不需要左右拉条（终端自己会跟着容器重排），藏掉免得抢鼠标 */
+.ap-body-wrap.is-term > .ap-grip{display:none}
+.ap-grip[data-side="left"]{right:calc(50% + min(var(--ap-content,912px) - 80px, 100% - 80px) / 2 + 12px)}
+.ap-grip[data-side="right"]{left:calc(50% + min(var(--ap-content,912px) - 80px, 100% - 80px) / 2 + 12px)}
+.ap-grip::after{content:'';position:absolute;top:0;bottom:0;left:50%;width:2px;margin-left:-1px;border-radius:1px;background:transparent;transition:background .12s}
+.ap-grip:hover::after,.ap-grip.is-drag::after{background:var(--dsw-text-secondary,#94a3b8)}
+/* 右侧「提问刻度」：一列横杠，每根代表一次提问；你正在读的那根高亮，点一根跳过去。
+   ★ 右移出 24px：对话列自己有滚动条（约 12–16px），刻度压上去就抢滚动条了。 */
+.ap-mmap{position:absolute;right:24px;top:50%;transform:translateY(-50%);max-height:70%;display:flex;flex-direction:column;align-items:flex-end;gap:4px;z-index:5;overflow:hidden;padding:2px 0}
+.ap-mtick{flex:0 0 auto;width:9px;height:3px;border-radius:2px;border:none;padding:0;background:rgba(148,163,184,.42);cursor:pointer;transition:width .12s ease,background .12s ease}
+.ap-mtick:hover{width:13px;background:var(--dsw-text-secondary,#94a3b8)}
+.ap-mtick.is-on{width:13px;background:#38bdf8;box-shadow:0 0 6px rgba(56,189,248,.6)}
+.ap-rail-row{display:flex;gap:10px;justify-content:space-between;align-items:baseline;font-size:11.5px}
+.ap-rail-key{color:var(--dsw-text-muted,#64748b);flex:0 0 auto}
+.ap-rail-val{color:var(--dsw-text-secondary,#94a3b8);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right}
+.ap-rail-file{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;color:var(--dsw-text-secondary,#94a3b8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 0}
+/* Composer, matched to the host's own rules (read out of app.asar):
+   centered card, max-width = the chat content width, radius-xl, a 1px border,
+   the input surface colour and shadow-lv2. */
+.ap-compose{width:calc(100% - 80px);max-width:calc(var(--ap-content,912px) - 80px);margin:8px auto 12px;padding:2px;border:1px solid var(--dsw-border,rgba(127,127,127,.26));border-radius:var(--dsw-radius-xl,14px);background:var(--dsw-specific-input-major,rgba(127,127,127,.06));box-shadow:var(--dsw-shadow-lv2,0 2px 10px rgba(0,0,0,.16));display:flex;flex-direction:column;gap:2px;box-sizing:border-box;overflow:hidden}
+.ap-toolbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:2px 6px 4px}
+.ap-tool{width:26px;height:26px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:8px;background:none;color:var(--dsw-text-muted,#64748b);font-size:15px;line-height:1;cursor:pointer}
+.ap-tool:hover:enabled{background:rgba(127,127,127,.14);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-tool:disabled{opacity:.45;cursor:default}
+.ap-row2{display:flex;gap:8px;align-items:flex-end}
+.ap-queue{display:flex;flex-direction:column;gap:4px;padding:2px 4px 6px}.ap-queue-item{display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;border:1px dashed var(--dsw-border,rgba(127,127,127,.3));background:rgba(127,127,127,.06);font-size:11.5px;color:var(--dsw-text-secondary,#94a3b8)}
+/* Native terminal tab: the CLI's own TUI, our frame around it. */
+.ap-term{flex:1 1 auto;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;padding:6px 10px 10px;box-sizing:border-box}
+/* Terminal mode: pin the pane to the whole box instead of trusting flex sizing —
+   that is what "the terminal only fills half the pane" came from. The grips are
+   absolutely positioned with a higher z-index, so dragging still works. */
+.ap-body-wrap.is-term > .ap-term{position:absolute;inset:0;height:auto}
+.ap-term-bar{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:2px 2px 6px;font-size:11px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-term-dot{width:7px;height:7px;border-radius:50%;background:#4ade80;flex:0 0 auto}
+.ap-term-host{flex:1 1 auto;min-height:0;background:#0e1015;border:1px solid var(--dsw-border,rgba(127,127,127,.26));border-radius:10px;padding:4px 2px 2px 6px;overflow:hidden}
+.ap-term-host .xterm{height:100%}
+.ap-spacer{flex:1 1 auto}
+/* 回看：同一块区域换成纯文本，可以自由滚动/复制 */
+.ap-term-log{flex:1 1 auto;min-height:0;overflow:auto;white-space:pre-wrap;word-break:break-word;background:#0e1015;border:1px solid var(--dsw-border,rgba(127,127,127,.26));border-radius:10px;padding:8px 10px;color:#e2e8f0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55}
+.ap-queue-num{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:10.5px;color:var(--dsw-text-muted,#64748b)}
+.ap-queue-text{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ap-queue-btn{flex:0 0 auto;width:20px;height:20px;display:inline-flex;align-items:center;justify-content:center;border:none;border-radius:6px;background:none;color:var(--dsw-text-muted,#64748b);font-size:13px;line-height:1;cursor:pointer}
+.ap-queue-btn:hover{background:rgba(127,127,127,.16);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-attachments{display:flex;flex-wrap:wrap;gap:6px}
+.ap-att{position:relative;width:58px;height:58px;border-radius:8px;overflow:hidden;border:1px solid var(--dsw-border,rgba(127,127,127,.28))}
+.ap-att img{width:100%;height:100%;object-fit:cover;display:block}
+.ap-att-x{position:absolute;top:2px;right:2px;width:16px;height:16px;border-radius:50%;border:none;background:rgba(0,0,0,.62);color:#fff;font:inherit;font-size:11px;line-height:1;cursor:pointer;padding:0}
+.ap-att-img{max-width:180px;max-height:140px;border-radius:8px;display:block}
+.ap-attach{align-self:flex-end}
+.ap-status{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:5px 18px 7px;font-size:11px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-status-bit{white-space:nowrap}
+.ap-status-bit + .ap-status-bit::before{content:''}
+.ap-turn-actions{display:flex;gap:2px;padding:2px 0 0;opacity:.55;transition:opacity .15s}
+.ap-turn:hover .ap-turn-actions,.ap-turn-actions:hover,.ap-turn-actions:focus-within{opacity:1}
+.ap-link{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:none;border-radius:4px;background:none;color:var(--dsw-text-muted, #64748b);cursor:pointer;transition:color .12s,background .12s}
+.ap-link:hover{background:rgba(127,127,127,.14);color:var(--dsw-text-secondary, #475569)}
+.ap-link:focus-visible{outline:1px solid var(--dsw-text-muted, #64748b);outline-offset:1px}
+`;
+
+    const timeAgo = (ms) => {
+      const diff = Math.max(0, Date.now() - Number(ms || 0));
+      if (diff < 60_000) return '刚刚';
+      if (diff < 3_600_000) return `${Math.round(diff / 60_000)} 分钟前`;
+      if (diff < 86_400_000) return `${Math.round(diff / 3_600_000)} 小时前`;
+      return `${Math.round(diff / 86_400_000)} 天前`;
+    };
+
+    const threadTitle = (thread) => thread.title
+      || (thread.messages.find((message) => message.role === 'user') || {}).text?.slice(0, 60)
+      || '未命名';
+
+    function Panel({ cli }) {
+      const store = STORES[cli];
+      const state = React.useSyncExternalStore(store.subscribe, store.get, store.get);
+      const { messages, sessionId, input, busy, threads, activeKey, model, permission, thinking, queue } = state;
+      const scrollRef = React.useRef(null);
+      const inputRef = React.useRef(null);
+      const abortRef = React.useRef(null);
+      const [showHistory, setShowHistory] = React.useState(false);
+      const [disk, setDisk] = React.useState(null);
+      const [historyError, setHistoryError] = React.useState('');
+      const [models, setModels] = React.useState({ current: null, options: [], source: '' });
+      const [customModel, setCustomModel] = React.useState(false);
+      // The conversation list lives in the right rail, so it starts open — the user
+      // asked for it to be there, not hidden behind a toggle.
+      const [showTerm, setShowTerm] = React.useState(false);
+      // 体检 (health check): one click answers "why can't I use that agent" —
+      // missing binary, wrong path, or a workdir that no longer exists.
+      const [showHealth, setShowHealth] = React.useState(false);
+      const [health, setHealth] = React.useState(null);
+      // L2：定时任务与「主动汇报」收件箱
+      const [bots, setBots] = React.useState({ jobs: [], inbox: [] });
+      // L3：角色与记忆
+      const [personas, setPersonas] = React.useState({});
+      const loadPersonas = () => fetch('/dsh-ai-panel/persona')
+        .then((response) => response.json())
+        .then((data) => setPersonas(data.personas || {}))
+        .catch(() => {});
+      const savePersona = (patch) => fetch('/dsh-ai-panel/persona', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cli, ...patch }),
+      }).then((response) => response.json()).then((data) => {
+        if (data.personas) setPersonas(data.personas);
+      }).catch(() => {});
+      const selfPersona = personas[cli] || {};
+      const seenInbox = React.useRef(new Set());
+      const inboxPrimed = React.useRef(false);
+      const loadBots = () => fetch('/dsh-ai-panel/bots')
+        .then((response) => response.json())
+        .then((data) => {
+          const inbox = data.inbox || [];
+          setBots({ jobs: data.jobs || [], inbox });
+          // 主动汇报进对话流：第一次加载只登记不追加（否则重挂面板会重复塞）；
+          // 之后同一条 cli 的新汇报，直接变成一条带「主动汇报」标记的消息。
+          for (const item of [...inbox].reverse()) {
+            const key = `${item.id}@${item.at}`;
+            if (seenInbox.current.has(key)) continue;
+            seenInbox.current.add(key);
+            if (!inboxPrimed.current || item.cli !== cli) continue;
+            store.patchThread((thread) => ({
+              ...thread,
+              messages: [...thread.messages, {
+                role: 'assistant',
+                done: true,
+                proactive: true,
+                text: item.text || '（没有输出）',
+                cost: null,
+              }],
+            }));
+          }
+          inboxPrimed.current = true;
+        })
+        .catch(() => {});
+      const postBots = (payload) => fetch('/dsh-ai-panel/bots', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }).then((response) => response.json()).then((data) => {
+        if (data.ok && data.jobs) setBots((prev) => ({ ...prev, jobs: data.jobs }));
+        else loadBots();
+        return data;
+      }).catch(() => null);
+      // L1「状态可见」：面板活着就一直轻量轮询（不带 --version），点开时再补版本。
+      // 这样不用打开体检也能在 chip 上看到「有人在干活 / 有人挂了」。
+      React.useEffect(() => {
+        let stop = false;
+        const load = async (probe) => {
+          try {
+            const response = await fetch(`/dsh-ai-panel/health${probe ? '?probe=1' : ''}`);
+            const data = await response.json();
+            if (stop) return;
+            setHealth((prev) => {
+              const before = prev?.agents || [];
+              const agents = (data.agents || []).map((agent) => ({
+                ...agent,
+                version: agent.version ?? before.find((old) => old.cli === agent.cli)?.version ?? null,
+              }));
+              return { agents };
+            });
+          } catch (error) {
+            if (!stop) setHealth((prev) => ({ agents: prev?.agents || [], error: String((error && error.message) || error) }));
+          }
+        };
+        void load(false);
+        void loadBots();
+        void loadPersonas();
+        const timer = setInterval(() => { void load(false); void loadBots(); }, 8000);
+        return () => { stop = true; clearInterval(timer); };
+      }, []);
+      const toggleHealth = () => {
+        const next = !showHealth;
+        setShowHealth(next);
+        if (next) {
+          fetch('/dsh-ai-panel/health?probe=1')
+            .then((response) => response.json())
+            .then((data) => setHealth((prev) => ({ agents: (data.agents || []).map((agent) => ({
+              ...agent,
+              version: agent.version ?? prev?.agents?.find((old) => old.cli === agent.cli)?.version ?? null,
+            })) })))
+            .catch(() => {});
+        }
+      };
+      /** Chip badge: someone working (blue) or someone broken (red) — visible closed. */
+      const healthBadge = (() => {
+        const agents = health?.agents || [];
+        if (!agents.length) return '';
+        if (agents.some((agent) => agent.bot?.state === 'working')) return ' work';
+        if (agents.some((agent) => !agent.exists || agent.bot?.lastError)) return ' bad';
+        return '';
+      })();
+      // 总览首页：第一次进来先看「六家各擅长什么、现在能不能用」，点卡片才进对话。
+      const HOME_KEY = 'dsh-ai-panel:home-seen';
+      const [showHome, setShowHome] = React.useState(() => {
+        try { return localStorage.getItem(HOME_KEY) !== '1' } catch { return false }
+      });
+      const [homeHint, setHomeHint] = React.useState('');
+      const closeHome = () => {
+        setShowHome(false);
+        setHomeHint('');
+        try { localStorage.setItem(HOME_KEY, '1') } catch { /* no storage */ }
+      };
+      const goAgent = (target) => {
+        if (target === cli) { closeHome(); return; }
+        // 面板内没有导航 API：找到左侧那一行的图标，点它一下（宿主把点击接到 selectPanel）。
+        const node = document.querySelector(`.ap-side[data-ap-cli="${target}"]`);
+        const clickable = node?.closest('button,[role="button"],a') || node?.parentElement;
+        if (clickable && typeof clickable.click === 'function') { closeHome(); clickable.click(); return; }
+        setHomeHint(`没能自动切换，请点左侧的「${label(target)}」图标进入`);
+      };
+      // 新手首屏不该被一屏「模型/权限/会话 id/成本」砸脸：右栏默认收起，
+      // 叫「高级设置」；老手点一次就记住（localStorage 里存 on/off）。
+      const [showRail, setShowRail] = React.useState(() => {
+        try { return localStorage.getItem('dsh-ai-panel:rail') === 'on' } catch { return false }
+      });
+      const toggleRail = () => setShowRail((value) => {
+        const next = !value;
+        try { localStorage.setItem('dsh-ai-panel:rail', next ? 'on' : 'off') } catch { /* no storage */ }
+        return next;
+      });
+      // The content column is the user's to size: drag the grip, and we remember.
+      const WIDTH_KEY = 'dsh-ai-panel:content-width';
+      const [contentWidth, setContentWidth] = React.useState(() => {
+        let saved = NaN;
+        try { saved = Number(localStorage.getItem(WIDTH_KEY)) } catch { /* no storage */ }
+        if (Number.isFinite(saved) && saved >= 560) return saved;
+        // Fall back to the host's own content width so the two columns line up.
+        try {
+          const host = getComputedStyle(document.documentElement).getPropertyValue('--dsh-chat-content-width').trim();
+          const px = Number.parseFloat(host);
+          if (Number.isFinite(px) && px >= 560) return Math.round(px);
+        } catch { /* ignore */ }
+        return 912;
+      });
+      const [dragging, setDragging] = React.useState(false);
+      const startResize = (event, side) => {
+        event.preventDefault();
+        // The content column lives inside .ap-body-wrap (the left column), NOT the
+        // whole panel: the rail takes the right side. Measuring against the panel
+        // would put the column half a rail off centre, which is exactly the bug.
+        const wrap = event.currentTarget.parentElement;
+        if (!wrap) return;
+        const rect = wrap.getBoundingClientRect();
+        const center = rect.left + rect.width / 2;
+        const maxWidth = Math.max(560, rect.width - 60);
+        const grip = event.currentTarget;
+        try { grip.setPointerCapture(event.pointerId) } catch { /* ignore */ }
+        setDragging(true);
+        const onMove = (moveEvent) => {
+          // --ap-content is the column width *including* its 16px gutters.
+          const wanted = Math.round(2 * (center - moveEvent.clientX)) + 32;
+          setContentWidth(Math.min(maxWidth + 32, Math.max(560, wanted)));
+        };
+        const onUp = () => {
+          setDragging(false);
+          grip.removeEventListener('pointermove', onMove);
+          grip.removeEventListener('pointerup', onUp);
+          grip.removeEventListener('pointercancel', onUp);
+          setContentWidth((width) => {
+            try { localStorage.setItem(WIDTH_KEY, String(width)) } catch { /* no storage */ }
+            return width;
+          });
+        };
+        // Pointer capture keeps the drag alive even when the cursor leaves the strip.
+        grip.addEventListener('pointermove', onMove);
+        grip.addEventListener('pointerup', onUp);
+        grip.addEventListener('pointercancel', onUp);
+      };
+      const [attachments, setAttachments] = React.useState([]);
+      const fileRef = React.useRef(null);
+
+      const pickFiles = () => fileRef.current?.click();
+      const onFiles = async (event) => {
+        const files = [...(event.target.files || [])];
+        event.target.value = '';
+        for (const file of files.slice(0, 3)) {
+          try {
+            if (file.type.startsWith('image/')) {
+              const dataUrl = await shrinkImage(file);
+              setAttachments((list) => [...list, { id: `${Date.now()}-${file.name}`, name: file.name, dataUrl }].slice(-4));
+            } else if (file.type.startsWith('video/')) {
+              const frames = await videoFrames(file);
+              setAttachments((list) => [...list, ...frames.map((dataUrl, index) => ({
+                id: `${Date.now()}-${index}-${file.name}`,
+                name: `${file.name} · 第 ${index + 1} 帧`,
+                dataUrl,
+              }))].slice(-4));
+            } else {
+              setModelNote(`${file.name}：只支持图片或视频`);
+            }
+          } catch (error) {
+            setModelNote(`${file.name}：${String(error?.message || error)}`);
+          }
+        }
+      };
+      const [modelNote, setModelNote] = React.useState('');
+      // Follow the bottom only while the reader is already there; never yank the
+      // view away from text someone is reading.
+      const stickRef = React.useRef(true);
+      const [showJump, setShowJump] = React.useState(false);
+
+      // Show the model this CLI is really configured with, instead of a blank box.
+      React.useEffect(() => {
+        let alive = true;
+        fetch(`/dsh-ai-panel/models?cli=${cli}`)
+          .then((res) => res.json())
+          .then((data) => {
+            if (!alive || !data.ok) return;
+            setModels({ current: data.current ?? null, options: data.options ?? [], source: data.source ?? '' });
+          })
+          .catch(() => { /* the box still accepts a manual name */ });
+        return () => { alive = false; };
+      }, [cli]);
+
+      // Only follow new output when the reader is already at the bottom.
+      React.useEffect(() => {
+        const node = scrollRef.current;
+        if (node && stickRef.current) node.scrollTop = node.scrollHeight;
+      }, [messages]);
+
+      // 右侧「提问刻度」（用户要求）：一列横杠，每根代表他的一次提问，点一下跳过去。
+      const userTurns = React.useMemo(
+        () => messages
+          .map((message, index) => ({ message, index }))
+          .filter((item) => item.message.role === 'user'),
+        [messages],
+      );
+      const [tickAt, setTickAt] = React.useState(0);
+
+      const onBodyScroll = () => {
+        const node = scrollRef.current;
+        if (!node) return;
+        const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight < 32;
+        stickRef.current = atBottom;
+        setShowJump((previous) => (previous === !atBottom ? previous : !atBottom));
+        // 右侧刻度：当前阅读位置落在哪一次提问上
+        const marks = node.querySelectorAll('[data-user="1"]');
+        if (marks.length) {
+          const top = node.getBoundingClientRect().top;
+          let at = 0;
+          marks.forEach((mark, k) => {
+            if (mark.getBoundingClientRect().top - top <= 96) at = k;
+          });
+          setTickAt(at);
+        }
+      };
+
+      /** 点右侧某根横杠 → 跳到那一次提问（滚到顶，留一点余量）。 */
+      const jumpToUser = (k) => {
+        const node = scrollRef.current;
+        if (!node) return;
+        const mark = node.querySelectorAll('[data-user="1"]')[k];
+        stickRef.current = false;
+        setTickAt(k);
+        if (mark) mark.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      };
+
+      const jumpToBottom = () => {
+        const node = scrollRef.current;
+        stickRef.current = true;
+        setShowJump(false);
+        if (node) node.scrollTop = node.scrollHeight;
+      };
+
+      // The panel exists to receive a task: focus the box the moment it opens.
+      React.useEffect(() => {
+        if (inputRef.current) inputRef.current.focus();
+      }, []);
+
+      // Claude Code keeps transcripts on disk; list them the first time the
+      // history drawer opens, so older CLI sessions are reachable too.
+      const openHistory = () => {
+        const next = !showHistory;
+        setShowHistory(next);
+        if (!next || cli !== 'claude' || disk !== null) return;
+        setDisk('loading');
+        setHistoryError('');
+        fetch(`/dsh-ai-panel/history?cli=${cli}`)
+          .then((res) => res.json())
+          .then((data) => {
+            if (!data.ok) throw new Error(data.error || '读取历史失败');
+            setDisk({ sessions: data.sessions ?? [], note: data.note ?? '' });
+          })
+          // Keep `disk` null so reopening the drawer retries instead of caching the failure.
+          .catch((error) => { setDisk(null); setHistoryError(String(error.message || error)); });
+      };
+
+      const openDiskSession = async (entry) => {
+        setHistoryError('');
+        try {
+          const res = await fetch(`/dsh-ai-panel/session?cli=${cli}&id=${encodeURIComponent(entry.id)}`);
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || '载入失败');
+          store.addThread({
+            ...newThread(entry.id, entry.title),
+            messages: (data.messages ?? []).map((message) => ({ ...message, done: true })),
+          });
+          setShowHistory(false);
+        } catch (error) {
+          setHistoryError(String(error.message || error));
+        }
+      };
+
+      const patchLast = (fn) => store.patchThread((thread) => {
+        const next = thread.messages.slice();
+        const index = next.length - 1;
+        if (index >= 0) next[index] = fn(next[index]);
+        return { ...thread, messages: next };
+      });
+
+      /** Answer the CLI's permission question: it is parked until this lands. */
+      const decideApproval = (id, allow) => {
+        patchLast((message) => ({
+          ...message,
+          approvals: (message.approvals || []).map((item) => (item.id === id
+            ? { ...item, decided: allow ? 'allow' : 'deny' }
+            : item)),
+        }));
+        fetch('/dsh-ai-panel/approve', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ id, allow }),
+        }).catch(() => {});
+      };
+
+      /** Abort the running CLI: the request closes, the host kills the child. */
+      const stop = () => {
+        const controller = abortRef.current;
+        abortRef.current = null;
+        if (controller) controller.abort();
+        store.set({ busy: false });
+        patchLast((message) => ({ ...message, error: message.error || '已停止', done: true }));
+      };
+
+      /** Save the open conversation as Markdown. */
+      const exportThread = () => {
+        const active = threads.find((thread) => thread.key === activeKey) ?? threads[0];
+        const lines = [
+          `# ${threadTitle(active)}`,
+          '',
+          `- CLI：${label(cli)}`,
+          `- 会话 id：${active.sessionId || '（未建立）'}`,
+          `- 更新时间：${new Date(active.updatedAt).toLocaleString()}`,
+          '',
+        ];
+        for (const message of active.messages) {
+          lines.push(`## ${message.role === 'user' ? '我' : label(cli)}`);
+          if (message.tools && message.tools.length > 0) {
+            for (const tool of message.tools) lines.push(`> ▸ ${toolLabel(tool)}`);
+            lines.push('');
+          }
+          if (message.diffs && message.diffs.length > 0) {
+            for (const diff of message.diffs) lines.push(`> 改动：${diff.path || '（未报告文件名）'}`);
+            lines.push('');
+          }
+          if (message.thinking) lines.push('> 思考', ...String(message.thinking).split('\n').map((line) => `> ${line}`), '');
+          lines.push(message.text || '', '');
+          if (message.error) lines.push(`> 错误：${message.error}`, '');
+          if (message.cost) lines.push(`成本 ≈ $${Number(message.cost).toFixed(4)}`, '');
+        }
+        const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement('a');
+        anchor.href = url;
+        anchor.download = `${cli}-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-')}.md`;
+        anchor.click();
+        URL.revokeObjectURL(url);
+      };
+
+      /** Total spend recorded in this conversation, if the CLI reported any. */
+      const totalCost = (list) => list.reduce((sum, message) => sum + (Number(message.cost) || 0), 0);
+
+      const HELP_TEXT = [
+        '/new      新建对话',
+        '/history  打开历史（含 Claude 磁盘会话）',
+        '/export   导出当前对话为 Markdown',
+        '/model    查看当前模型',
+        '/model <名字>  本次临时换模型；/model default 还原',
+        '/default <名字> 写进 CLI 配置，成为长期默认',
+        '/cost     本会话累计成本',
+        '/stop     停止正在运行的这一轮',
+        '/help     显示这份清单',
+      ].join('\n');
+
+      /**
+       * Panel-side slash commands: they run locally and never reach the CLI,
+       * which is how the panel offers actions the non-interactive mode cannot.
+       */
+      const runCommand = (raw) => {
+        const parts = raw.slice(1).trim().split(/\s+/);
+        const name = (parts.shift() || '').toLowerCase();
+        const arg = parts.join(' ').trim();
+        if (!name) return null;
+        if (name === 'help' || name === '?') return HELP_TEXT;
+        if (name === 'new') { store.startThread(); setShowHistory(false); return '已新建对话。';
+        }
+        if (name === 'history' || name === 'resume') { setShowHistory(true); return null; }
+        if (name === 'export') { exportThread(); return '已导出当前对话（Markdown）。'; }
+        if (name === 'clear') { store.set({ input: '' }); return null; }
+        if (name === 'stop') {
+          if (!busy) return '当前没有在运行的回合。';
+          stop();
+          return '已停止。';
+        }
+        if (name === 'cost') {
+          const sum = totalCost(messages);
+          return sum > 0
+            ? `本会话累计成本 ≈ $${sum.toFixed(4)}（${messages.length} 条消息）`
+            : '这个 CLI 还没回报成本（Codex 不提供逐轮成本）。';
+        }
+        if (name === 'model') {
+          if (!arg) {
+            return `当前模型：${models.current || 'CLI 默认'}`
+              + (model ? `\n本次临时覆盖为：${model}` : '\n未覆盖（用 CLI 配置里的模型）');
+          }
+          if (arg === 'default' || arg === 'clear') {
+            store.set({ model: '' });
+            return `已清除临时覆盖，回到 ${models.current || 'CLI 默认'}。`;
+          }
+          store.set({ model: arg });
+          return `本次临时使用 ${arg}（不影响 CLI 配置）。`;
+        }
+        if (name === 'default') {
+          if (!arg) return '用法：/default <模型名>，例如 /default MiniMax-M3.1-Flash';
+          writeDefaultModel(arg);
+          return `正在把 ${arg} 写进 ${label(cli)} 的配置…`;
+        }
+        return `未知命令 /${name}。输入 /help 查看可用命令。`;
+      };
+
+      /** Turn the CLI's thread-lock error into something actionable. */
+      const noteWriterConflict = (text) => {
+        const raw = String(text ?? '');
+        if (!/already has an active writer/i.test(raw)) return raw;
+        // The lock belongs to a codex process that survived a Stop; resuming that
+        // thread can never succeed, so start the next send on a fresh session.
+        store.patchThread((thread) => ({ ...thread, sessionId: null }));
+        return '上一轮的 codex 进程没退干净，还占着这个会话（thread-store conflict）。已自动切成新会话，本面板的历史都在，重发一次就行。';
+      };
+
+      /** Drop one queued message. */
+      const dropQueued = (id) => {
+        store.set({ queue: (store.get().queue || []).filter((item) => item.id !== id) });
+      };
+      /** Push a queued message into the running turn when the CLI can take it. */
+      const promoteQueued = async (item) => {
+        try {
+          const res = await fetch('/dsh-ai-panel/steer', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cli, text: item.text }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (data?.ok) {
+            dropQueued(item.id);
+            setModelNote('已插进正在运行的那一轮，它会先做完当前步骤再按这条调整');
+            return;
+          }
+        } catch { /* fall back to the head of the queue */ }
+        const rest = (store.get().queue || []).filter((entry) => entry.id !== item.id);
+        store.set({ queue: [item, ...rest] });
+        setModelNote(`${label(cli)} 这一轮不能中途插话，已提到队首，结束立刻发`);
+      };
+
+      const send = async (override) => {
+        const current = STORES[cli].get();
+        const text = override ? String(override.text ?? '') : state.input.trim();
+        const pictures = override ? (override.pictures || []) : attachments.map((item) => item.dataUrl);
+        if (!text && !pictures.length) return;
+        // While a CLI is running, a new message waits in the queue instead of
+        // fighting for the same process. The queue lives in the store so it
+        // survives switching to another agent's panel and coming back.
+        if (current.busy) {
+          const next = [...(current.queue || []), { id: `${Date.now()}-${text.slice(0, 12)}`, text, pictures }].slice(-20);
+          setAttachments([]);
+          store.set({ input: '', queue: next });
+          setModelNote(`已排队 ${next.length} 条，这一轮结束自动接着发`);
+          return;
+        }
+        // Slash commands are handled here; the CLI never sees them.
+        if (text.startsWith('/')) {
+          const note = runCommand(text);
+          store.set({ input: '' });
+          if (note) {
+            store.patchThread((thread) => ({
+              ...thread,
+              messages: [
+                ...thread.messages,
+                { role: 'user', text, tools: [] },
+                { role: 'assistant', text: note, tools: [], done: true },
+              ],
+            }));
+          }
+          return;
+        }
+        // An image-only turn still needs an instruction for the model.
+        const prompt = text || '请查看附件，并说明你看到了什么、有什么值得注意的地方。';
+        const history = current.messages
+          .filter((message) => message.text)
+          .map((message) => ({ role: message.role, text: message.text }));
+        const sessionId = current.sessionId;
+        store.set({ busy: true, input: '' });
+        setAttachments([]);
+        store.patchThread((thread) => ({
+          ...thread,
+          title: thread.title || prompt.slice(0, 80),
+          messages: [
+            ...thread.messages,
+            { role: 'user', text, tools: [], images: pictures },
+            { role: 'assistant', text: '', tools: [], error: '', done: false, startedAt: Date.now() },
+          ],
+        }));
+
+        try {
+          const controller = new AbortController();
+          abortRef.current = controller;
+          const res = await fetch('/dsh-ai-panel/chat', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              cli,
+              prompt,
+              sessionId,
+              history,
+              model: current.model.trim() || undefined,
+              permission: current.permission || undefined,
+              thinking: thinking || undefined,
+              images: pictures.length ? pictures : undefined,
+            }),
+            signal: controller.signal,
+          });
+          if (!res.ok || !res.body) {
+            const detail = await res.text().catch(() => '');
+            throw new Error(`HTTP ${res.status} ${detail.slice(0, 200)}`);
+          }
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            let index;
+            while ((index = buffer.indexOf('\n\n')) >= 0) {
+              const frame = buffer.slice(0, index).trim();
+              buffer = buffer.slice(index + 2);
+              if (!frame.startsWith('data:')) continue;
+              let event;
+              try { event = JSON.parse(frame.slice(5).trim()); } catch { continue; }
+              if (event.kind === 'session' && event.id) store.patchThread((thread) => ({ ...thread, sessionId: event.id }));
+              else if (event.kind === 'text') patchLast((message) => ({
+                ...message,
+                text: message.text ? `${message.text}\n\n${event.text}` : event.text,
+              }));
+              else if (event.kind === 'tool') patchLast((message) => ({
+                ...message,
+                tools: [...(message.tools || []), { name: event.name, detail: event.detail, args: event.args }],
+              }));
+              else if (event.kind === 'thinking') patchLast((message) => ({
+                ...message,
+                thinking: ((message.thinking || '') + (message.thinking ? '\n\n' : '') + event.text).slice(-8000),
+              }));
+              else if (event.kind === 'diff') patchLast((message) => ({
+                ...message,
+                diffs: [...(message.diffs || []), { path: event.path, before: event.before, after: event.after, patch: event.patch }],
+              }));
+              else if (event.kind === 'notice') patchLast((message) => ({ ...message, notices: [...(message.notices || []), String(event.text || '')].slice(-6) }));
+              // The CLI is asking for permission (it parks its tool call until we
+              // answer). Push a card; the click POSTs the verdict back.
+              else if (event.kind === 'approval') patchLast((message) => ({
+                ...message,
+                approvals: [...(message.approvals || []), {
+                  id: event.id, tool: event.tool, detail: event.detail, args: event.args, decided: null,
+                }].slice(-12),
+              }));
+              else if (event.kind === 'approval-end') patchLast((message) => ({
+                ...message,
+                approvals: (message.approvals || []).map((item) => (item.id === event.id
+                  ? { ...item, decided: event.allow ? 'allow' : (event.timedOut ? 'timeout' : 'deny') }
+                  : item)),
+              }));
+              else if (event.kind === 'error') patchLast((message) => ({ ...message, error: noteWriterConflict(event.text) }));
+              else if (event.kind === 'result') patchLast((message) => ({
+                ...message,
+                cost: event.cost,
+                turns: event.turns ?? message.turns,
+                usage: event.usage ?? message.usage,
+              }));
+              else if (event.kind === 'usage') patchLast((message) => ({ ...message, usage: event.usage }));
+              else if (event.kind === 'done') patchLast((message) => ({ ...message, done: true, endedAt: Date.now() }));
+            }
+          }
+        } catch (error) {
+          const aborted = Boolean(error) && error.name === 'AbortError';
+          patchLast((message) => ({
+            ...message,
+            error: aborted ? (message.error || '已停止') : noteWriterConflict(error && error.message ? error.message : error),
+            done: true,
+          }));
+        } finally {
+          abortRef.current = null;
+          store.set({ busy: false });
+          patchLast((message) => ({ ...message, done: true }));
+          const pending = STORES[cli].get().queue || [];
+          const next = pending[0];
+          if (next) {
+            store.set({ queue: pending.slice(1) });
+            setModelNote('');
+            setTimeout(() => { void send(next); }, 50);
+          }
+        }
+      };
+
+      /** Re-send the prompt of the turn that ends at `index`, after dropping it. */
+      const retryTurn = (index) => {
+        const current = STORES[cli].get();
+        if (current.busy) { setModelNote('正在运行，先停下再重试'); return; }
+        let userIndex = -1;
+        for (let cursor = index; cursor >= 0; cursor -= 1) {
+          if (current.messages[cursor]?.role === 'user') { userIndex = cursor; break; }
+        }
+        if (userIndex < 0) return;
+        const prompt = current.messages[userIndex];
+        store.patchThread((thread) => ({ ...thread, messages: thread.messages.slice(0, userIndex) }));
+        setTimeout(() => { void send({ text: prompt.text, pictures: prompt.images || [] }); }, 30);
+      };
+
+      /** Copy this conversation up to `index` into a new thread (new CLI session). */
+      const forkTurn = (index) => {
+        const current = STORES[cli].get();
+        const thread = newThread(null, `分叉 · ${String(current.title || '未命名').slice(0, 40)}`);
+        thread.messages = current.messages.slice(0, index + 1).map((message) => ({ ...message, done: true }));
+        thread.updatedAt = Date.now();
+        store.addThread(thread);
+        setModelNote('已分叉为新会话（CLI 侧从新会话开始，旧会话仍保留）');
+      };
+
+      const copyTurn = (index) => {
+        const text = STORES[cli].get().messages[index]?.text || '';
+        try {
+          navigator.clipboard.writeText(text).then(
+            () => setModelNote('已复制'),
+            () => setModelNote('复制失败'),
+          );
+        } catch {
+          setModelNote('复制失败');
+        }
+      };
+
+      /** Write a model name into the CLI's own config, as its new default. */
+      const writeDefaultModel = async (value) => {
+        const wanted = String(value || '').trim();
+        if (!wanted) return;
+        setModelNote('写入中…');
+        try {
+          const res = await fetch('/dsh-ai-panel/model', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cli, model: wanted }),
+          });
+          const data = await res.json();
+          if (!data.ok) throw new Error(data.error || '写入失败');
+          setModels({ current: data.current ?? null, options: data.options ?? [], source: data.source ?? '' });
+          store.set({ model: '' });
+          setModelNote(`已设为 ${data.current || wanted} 的默认模型（原文件已备份，下一轮生效）`);
+        } catch (error) {
+          setModelNote(`写入失败：${String(error.message || error)}`);
+        }
+      };
+
+      /** Thinking depth: each CLI names the levels differently, so the list is per-CLI. */
+      const thinkingOptions = cli === 'claude'        ? ['low', 'medium', 'high', 'xhigh', 'max']
+        : cli === 'codex'
+          ? ['minimal', 'low', 'medium', 'high']
+          : cli === 'hermes'
+            ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+            : cli === 'opencode'
+              // opencode calls it a "variant": provider-specific reasoning effort.
+              ? ['minimal', 'low', 'medium', 'high', 'max']
+              : ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+      const saveModelAsDefault = () => writeDefaultModel(model);
+
+      // Enter sends (the host's own composer does the same); Shift+Enter inserts
+      // a line break so long prompts still work.
+      const onKeyDown = (event) => {
+        if (event.key !== 'Enter') return
+        if (event.shiftKey) return
+        if (event.isComposing || event.keyCode === 229) return
+        event.preventDefault()
+        send()
+      };
+
+      // Neutral accents from the host palette: all five panels should read like
+      // one product; the agent's own icon carries its identity.
+      const themeVars = {
+        '--ap-tint': 'var(--dsw-text-secondary, #94a3b8)',
+        '--ap-tint-soft': 'rgba(127,127,127,.12)',
+        '--ap-tint-line': 'rgba(127,127,127,.26)',
+      };
+      /** 它能不能不问你直接动文件（Claude 会在对话里弹审批卡）。 */
+      const permissionOptions = cli === 'claude'
+        ? [
+          { value: '', label: '默认：动文件前问我' },
+          { value: 'acceptEdits', label: '允许它直接改文件' },
+          { value: 'plan', label: '只出方案，不动文件' },
+          { value: 'bypassPermissions', label: '全部放行（慎用）' },
+        ]
+        : cli === 'hermes'
+          ? [
+            { value: '', label: '默认：危险命令会拦' },
+            { value: 'full', label: '全部放行（慎用）' },
+          ]
+          : cli === 'pi'
+            ? [
+              { value: '', label: '默认：直接改文件' },
+              { value: 'trust', label: '信任本项目（少问）' },
+            ]
+            : cli === 'openclaw'
+              ? [{ value: '', label: '默认：按它自己的审批策略' }]
+              : cli === 'opencode'
+                ? [
+                  { value: '', label: '默认：动文件前问我' },
+                  { value: 'full', label: '全部放行（慎用）' },
+                ]
+                : [
+            { value: '', label: '默认：只读，不改文件' },
+            { value: 'full', label: '全部放行（可改可跑）' },
+          ];
+      const historySection = { padding: '8px 16px 2px', fontSize: '11px', color: FAINT };
+      const historyRow = {
+        display: 'flex', gap: '8px', alignItems: 'baseline', padding: '5px 16px',
+        cursor: 'pointer', fontSize: '12px', borderRadius: '6px',
+      };
+      const diskSessions = disk === 'loading' ? null : (disk?.sessions ?? []);
+
+      // Bottom status line, mirroring the host UI: turns/steps, speed, tokens
+      // with the cache share, and the cost of the last run.
+      const lastRun = [...messages].reverse().find((message) => message.role === 'assistant' && message.usage);
+      const statusBits = [];
+      if (lastRun) {
+        const usage = lastRun.usage;
+        const assistantTurns = messages.filter((message) => message.role === 'assistant').length;
+        const steps = lastRun.tools ? lastRun.tools.length : 0;
+        statusBits.push(`${lastRun.turns ?? assistantTurns} 轮 · ${steps} 步`);
+        const durationMs = usage.durationMs ?? (lastRun.startedAt && lastRun.endedAt ? lastRun.endedAt - lastRun.startedAt : null);
+        if (durationMs && usage.output) statusBits.push(`${Math.round(usage.output / (durationMs / 1000))} tok/s`);
+        const total = (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0);
+        if (total) {
+          const cachePct = total ? Math.round(((usage.cacheRead ?? 0) / total) * 100) : 0;
+          statusBits.push(`${(total / 1000).toFixed(total > 9999 ? 0 : 1)}k tok · 缓存 ${cachePct}%`);
+        }
+        if (lastRun.cost) statusBits.push(`$${Number(lastRun.cost).toFixed(4)}`);
+      }
+      statusBits.push(models.current || 'CLI 默认');
+      // A parked approval means the CLI is literally waiting for a click: say it
+      // where the user is already looking (the composer), not only in the bubble.
+      const pendingApproval = messages.reduce(
+        (count, message) => count + (message.approvals || []).filter((item) => !item.decided).length,
+        0,
+      );
+      if (pendingApproval) statusBits.push(`⚠ ${pendingApproval} 个审批待点`);
+      const statusLine = h('div', { className: 'ap-statusline' },
+        statusBits.map((bit, index) => h('span', { key: index, className: 'ap-status-bit' }, bit)));
+
+      return h(React.Fragment, null,
+      h('style', { key: 'ap-style' }, PANEL_CSS),
+      h('div', { className: 'ap-panel', 'data-cli': cli, style: { ...themeVars, '--ap-content': `${contentWidth}px` } },
+      h('div', { className: 'ap-head' },
+        h('img', {
+          className: 'ap-icon',
+          src: `/dsh-ai-panel/icon?cli=${cli}`,
+          alt: '',
+          title: label(cli),
+          draggable: false,
+        }),
+        h('span', { className: 'ap-title' }, label(cli)),
+        busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
+        h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
+        h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 6 个 CLI agent' }, '派塔台'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v72'),
+        h('div', { className: 'ap-actions' },
+          h('button', {
+            className: `ap-chip${showHome ? ' is-on' : ''}`,
+            onClick: () => setShowHome((value) => !value),
+            title: '总览：六家各擅长什么、现在能不能用',
+          }, '总览'),
+          h('button', {
+            className: `ap-chip${showHistory ? ' is-on' : ''}`,
+            onClick: openHistory,
+          }, showHistory ? '收起' : `历史 ${threads.length}`),
+          messages.length > 0
+            ? h('button', { className: 'ap-chip', onClick: exportThread }, '导出')
+            : null,
+          h('button', {
+            className: `ap-chip${showHealth ? ' is-on' : ''}`,
+            onClick: toggleHealth,
+            title: '体检：6 个 agent 是否装好、现在谁在干活、谁上次失败了',
+          }, h('span', { className: `ap-chip-dot${healthBadge}` }), '体检'),
+          h('button', {
+            className: `ap-chip${showTerm ? ' is-on' : ''}`,
+            onClick: () => setShowTerm((value) => !value),
+            title: '原生终端：直接跑它自己的交互界面（功能与命令行完全一致）',
+          }, showTerm ? '返回对话' : '终端'),
+          h('button', {
+            className: `ap-chip${showRail ? ' is-on' : ''}`,
+            onClick: toggleRail,
+            title: '高级设置：会话列表、模型、权限、改动文件、成本',
+          }, showRail ? '收起设置' : '高级设置'),
+          h('button', {
+            className: 'ap-chip',
+            onClick: () => { store.startThread(); setShowHistory(false); },
+          }, '新对话'))),
+
+      showHistory ? h('div', { className: 'ap-drawer' },
+      h('div', { style: historySection }, '本面板记录'),
+      threads.map((thread) => h('div', {
+        key: thread.key,
+        onClick: () => { store.openThread(thread.key); setShowHistory(false); },
+        style: {
+          ...historyRow,
+          background: thread.key === activeKey ? 'rgba(127,127,127,0.18)' : 'transparent',
+        },
+      },
+      h('span', {
+        style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+      }, threadTitle(thread)),
+      h('span', { style: { color: FAINT, fontSize: '11px', whiteSpace: 'nowrap' } },
+        `${thread.messages.length} 条 · ${timeAgo(thread.updatedAt)}`),
+      h('span', {
+        title: '删除这个会话',
+        onClick: (event) => { event.stopPropagation(); store.removeThread(thread.key); },
+        style: { color: FAINT, cursor: 'pointer', fontSize: '13px', padding: '0 4px', lineHeight: '14px' },
+      }, '×'))),
+
+      cli === 'claude' ? h('div', null,
+        h('div', { style: historySection }, 'Claude CLI 磁盘历史'),
+        disk === 'loading'
+          ? h('div', { style: { ...historySection, paddingTop: 0 } }, '读取中…')
+          : diskSessions.length === 0
+            ? h('div', { style: { ...historySection, paddingTop: 0 } }, disk?.note || '这个目录下没有历史会话')
+            : diskSessions.map((entry) => h('div', {
+              key: entry.id,
+              onClick: () => openDiskSession(entry),
+              style: historyRow,
+            },
+            h('span', {
+              style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            }, entry.title),
+            h('span', { style: { color: FAINT, fontSize: '11px', whiteSpace: 'nowrap' } },
+              `${Math.round(entry.bytes / 1024)} KB · ${timeAgo(entry.updatedAt)}`))))
+        : h('div', { style: { ...historySection, paddingTop: 0 } },
+          'Codex 不把可列出的历史放在磁盘上，这里只显示本面板记录的会话。'),
+
+      historyError ? h('div', { style: { ...historySection, color: '#f87171' } }, historyError) : null
+      ) : null,
+
+      h('div', { className: 'ap-main' },
+      showHome ? h('div', { className: 'ap-home' },
+        h('div', { className: 'ap-home-head' },
+          h('div', { className: 'ap-home-headtext' },
+            h('div', { className: 'ap-home-title' }, '派塔台 · 一个界面调用六家 AI 编程助手'),
+            h('div', { className: 'ap-home-sub' },
+              '挑一个顺手的，把任务用一句话交给它；不确定先用 Claude Code。')),
+          h('button', { className: 'ap-chip ap-home-go', onClick: closeHome }, `直接进入 ${label(cli)}`)),
+        homeHint ? h('div', { className: 'ap-home-hint' }, homeHint) : null,
+        (health?.agents || []).length
+          ? h('div', { className: 'ap-home-grid' },
+            health.agents.map((agent) => {
+              const ready = agent.exists && agent.state === 'ok';
+              const stateText = agent.bot?.state === 'working' ? '在干活'
+                : !agent.exists ? '没装'
+                  : agent.state === 'ok' ? '可用' : '要配一下';
+              return h('button', {
+                key: agent.cli,
+                className: `ap-home-card${agent.cli === cli ? ' is-self' : ''}${ready ? '' : ' is-off'}`,
+                onClick: () => goAgent(agent.cli),
+                title: ready ? '点一下进入它的对话' : '现在还不能用，点进去看缺什么',
+              },
+              h('div', { className: 'ap-home-card-top' },
+                h('img', {
+                  className: 'ap-home-icon',
+                  src: `/dsh-ai-panel/icon?cli=${agent.cli}`,
+                  alt: '',
+                  draggable: false,
+                }),
+                h('span', { className: 'ap-home-name' }, agent.label || label(agent.cli)),
+                h('span', { className: `ap-health-dot is-${agent.bot?.state === 'working' ? 'work' : ready ? 'ok' : 'bad'}` }),
+                h('span', { className: 'ap-home-state' }, stateText)),
+              h('div', { className: 'ap-home-good' }, BRIEF[agent.cli]?.good || ''),
+              ready ? null : h('div', { className: 'ap-home-bad' },
+                agent.hint || '点右上角「体检」看缺什么'));
+            }))
+          : h('div', { className: 'ap-home-sub' }, '正在读取六家的状态…'))
+        : null,
+      h('div', { className: 'ap-left', style: showHome ? { display: 'none' } : undefined },
+      h('div', { className: `ap-body-wrap${showTerm ? ' is-term' : ''}` },
+      h('div', {
+        className: `ap-grip${dragging ? ' is-drag' : ''}`,
+        'data-side': 'left',
+        title: '拖动调整对话宽度（会记住）',
+        onPointerDown: (event) => startResize(event, 'left'),
+      }),
+      h('div', {
+        className: `ap-grip${dragging ? ' is-drag' : ''}`,
+        'data-side': 'right',
+        title: '拖动调整对话宽度（会记住）',
+        onPointerDown: (event) => startResize(event, 'right'),
+      }),
+      // 右侧「提问刻度」：一列横杠 = 你的每一次提问（悬停看那句开头，点一下跳过去）。
+      userTurns.length > 1
+        ? h('div', {
+          className: 'ap-mmap',
+          title: `这一段对话里你有 ${userTurns.length} 次提问 · 点横杠跳过去`,
+        },
+        userTurns.map((item, k) => h('button', {
+          key: item.index,
+          className: `ap-mtick${k === tickAt ? ' is-on' : ''}`,
+          title: String(item.message.text || '（这一条没有文字）').slice(0, 60),
+          'aria-label': `第 ${k + 1} 次提问`,
+          onClick: () => jumpToUser(k),
+        })))
+        : null,
+      showHealth
+        ? h('div', { className: 'ap-health' },
+          health?.error
+            ? h('div', { className: 'ap-health-line is-bad' }, `状态读不到：${health.error}`)
+            : (health?.agents || []).length
+              ? (health.agents).map((agent) => h('div', {
+                key: agent.cli,
+                className: `ap-health-row${agent.cli === cli ? ' is-self' : ''}`,
+              },
+              h('span', { className: `ap-health-dot is-${agent.bot?.state === 'working' ? 'work' : agent.bot?.state === 'error' ? 'bad' : agent.state === 'ok' ? 'ok' : agent.state === 'missing' ? 'bad' : 'warn'}` }),
+              h('span', { className: 'ap-health-name' }, agent.label),
+              h('span', { className: 'ap-health-ver' }, agent.version || (agent.exists ? '已安装' : '未安装')),
+              h('span', { className: 'ap-health-bot' }, (() => {
+                const bot = agent.bot || {};
+                if (bot.state === 'working') return '在干活';
+                if (!agent.exists) return '离线';
+                const when = bot.lastAt ? `${Math.max(1, Math.round((Date.now() - bot.lastAt) / 60000))} 分钟前` : '还没聊过';
+                return `${when} · 今日 ${bot.turnsToday || 0} 轮${bot.lastMs ? ` · 上轮 ${(bot.lastMs / 1000).toFixed(1)}s` : ''}`;
+              })()),
+              // 它自己的记忆从哪来 —— 面板不新建记忆，只把已有的说清楚
+              agent.memory?.length
+                ? h('span', { className: 'ap-health-mem', title: '这个 agent 自带的记忆' }, `记忆：${agent.memory.join(' · ')}`)
+                : null,
+              agent.hint
+                ? h('span', { className: 'ap-health-hint' }, agent.hint)
+                : agent.bot?.lastError
+                  ? h('span', { className: 'ap-health-hint is-bad' }, `上次失败：${agent.bot.lastError}`)
+                  : null))
+              : h('div', { className: 'ap-health-line' }, '正在读取状态…'),
+          // L2：让 bot 自己干活 —— 定时跑一轮，结果进收件箱
+          h('div', { className: 'ap-bots' },
+            h('div', { className: 'ap-bots-head' },
+              h('span', null, '自动任务'),
+              h('button', {
+                type: 'button',
+                className: 'ap-chip',
+                onClick: () => postBots({
+                  cli,
+                  prompt: '自检：用三句话报告你所在项目当前的状态、刚做完什么、下一步该做什么。',
+                  everyMinutes: 60,
+                }).then(loadBots),
+                title: '让这个 agent 每小时自己汇报一次',
+              }, '＋ 每小时自报')),
+            (bots.jobs || []).length === 0
+              ? h('div', { className: 'ap-health-line' }, '还没有自动任务。')
+              : (bots.jobs || []).map((job) => h('div', { key: job.id, className: 'ap-bot-row' },
+                h('span', { className: 'ap-health-name' }, label(job.cli)),
+                h('span', { className: 'ap-health-bot' }, `每 ${job.everyMinutes} 分钟 · ${job.lastRunAt ? `${Math.max(1, Math.round((Date.now() - job.lastRunAt) / 60000))} 分钟前跑过` : '还没跑过'}`),
+                h('span', { className: 'ap-bot-actions' },
+                  h('button', { type: 'button', className: 'ap-link', onClick: () => postBots({ action: 'run', id: job.id }).then(loadBots) }, '立即跑'),
+                  h('button', {
+                    type: 'button',
+                    className: 'ap-link',
+                    title: '切换间隔：30 → 60 → 120 → 240 分钟',
+                    onClick: () => {
+                      const next = ({ 30: 60, 60: 120, 120: 240, 240: 30 })[job.everyMinutes] || 60;
+                      postBots({
+                        cli: job.cli, prompt: job.prompt, everyMinutes: next, watchPath: job.watchPath || '',
+                      }).then(loadBots);
+                    },
+                  }, job.watchPath ? '监听' : `${job.everyMinutes}m`),
+                  h('button', { type: 'button', className: 'ap-link', onClick: () => postBots({ action: 'remove', id: job.id }).then(loadBots) }, '删掉')))),
+            h('button', {
+              type: 'button',
+              className: 'ap-chip',
+              title: `监听 ${label(cli)} 的工作目录，一有改动就让它自己看一遍`,
+              onClick: () => postBots({
+                cli,
+                prompt: '工作目录刚刚有改动：用三句话说明改了什么、有没有风险、下一步建议。',
+                everyMinutes: 15,
+                watchPath: health?.agents?.find((agent) => agent.cli === cli)?.cwd || '',
+              }).then(loadBots),
+            }, '＋ 监听目录变化'),
+            // L3：角色与记忆 —— 会注入到每次请求的提示词前面
+            h('div', { className: 'ap-persona' },
+              h('div', { className: 'ap-bots-head' }, h('span', null, `${label(cli)} 的角色与记忆`)),
+              h('textarea', {
+                className: 'ap-persona-text',
+                placeholder: '角色设定（例如：你是严谨的后端工程师，回答先给结论再给依据，中文）',
+                value: selfPersona.text || '',
+                rows: 2,
+                onChange: (event) => {
+                  const text = event.target.value;
+                  setPersonas((prev) => ({ ...prev, [cli]: { ...(prev[cli] || {}), text } }));
+                },
+                onBlur: () => savePersona({ text: selfPersona.text || '' }),
+              }),
+              h('textarea', {
+                className: 'ap-persona-text',
+                placeholder: '长期记忆（一行一条，会自动累积并注入）',
+                value: selfPersona.memory || '',
+                rows: 2,
+                onChange: (event) => {
+                  const memory = event.target.value;
+                  setPersonas((prev) => ({ ...prev, [cli]: { ...(prev[cli] || {}), memory } }));
+                },
+                onBlur: () => savePersona({ memory: selfPersona.memory || '' }),
+              })),
+            (bots.inbox || []).length
+              ? h('div', { className: 'ap-bot-inbox' },
+                h('div', { className: 'ap-bots-head' }, h('span', null, '主动汇报（最新）')),
+                h('div', { className: 'ap-health-line' }, (() => {
+                  const item = bots.inbox[0];
+                  const when = `${Math.max(1, Math.round((Date.now() - item.at) / 60000))} 分钟前`;
+                  const body = String(item.text || '').slice(0, 300);
+                  return `${label(item.cli)} · ${when}${item.error ? ` · 失败：${item.error}` : ''} —— ${body}`;
+                })()))
+              : null))
+        : null,
+      showTerm ? h(PtyTerminal, { key: `term-${cli}`, cli, session: sessionId || '' }) : null,
+      h('div', { className: 'ap-body', ref: scrollRef, onScroll: onBodyScroll, style: showTerm ? { display: 'none' } : undefined },
+      messages.length === 0
+        ? h('div', { className: 'ap-empty' },
+          h('div', { className: 'ap-empty-title' }, `${label(cli)} 已就绪`),
+          h('div', { className: 'ap-empty-good' }, BRIEF[cli]?.good || '把任务用一句话交给它就行'),
+          h('div', { className: 'ap-ex-list' },
+            (BRIEF[cli]?.examples || []).map((text, index) => h('button', {
+              key: index,
+              className: 'ap-ex',
+              title: '点一下填进输入框，改完再发',
+              onClick: () => { store.set({ input: text }); inputRef.current?.focus(); },
+            }, text))),
+          h('div', { className: 'ap-empty-tip' },
+            'Enter 发送 · Shift+Enter 换行 · 输入 /help 看面板命令'))
+        : messages.map((message, index) => h('div', {
+          key: index,
+          className: `ap-turn${message.role === 'user' ? ' is-user' : ''}`,
+          'data-user': message.role === 'user' ? '1' : '0',
+        },
+        h('div', { className: 'ap-col' },
+        h('div', {
+          className: `ap-bubble ${message.role === 'user' ? 'is-user' : 'is-assistant'}`,
+        },
+        // Process first, answer last: tools / thinking / edits fold into one row so a
+        // long run never buries the result the user actually asked for.
+        message.role === 'user'
+          ? null
+          : h('div', null,
+            (message.approvals || []).map((item) => h(ApprovalCard, {
+              key: item.id, item, onDecide: decideApproval,
+            })),
+            h(ThinkBlock, {
+              text: message.thinking || '',
+              live: index === messages.length - 1 && !message.done && busy,
+            }),
+            h(ActivityBlock, {
+              message,
+              live: index === messages.length - 1 && !message.done && busy,
+            })),
+        message.error ? h(ErrBlock, { raw: message.error }) : null,
+        message.notices?.length
+          ? h('div', { className: 'ap-notice' }, message.notices.join(' · '))
+          : null,
+        message.proactive
+          ? h('div', { className: 'ap-proactive', title: '这一条是它按自动任务自己跑出来的，不是你问的' }, '主动汇报')
+          : null,
+        message.role === 'user'
+          ? h('div', null,
+            message.images?.length
+              ? h('div', { className: 'ap-attachments', style: { marginBottom: 6 } },
+                message.images.map((src, pictureIndex) => h('img', {
+                  key: pictureIndex, src, className: 'ap-att-img', alt: '附件',
+                })))
+              : null,
+            message.text)
+          : message.text
+            // The message still streaming is re-parsed every chunk anyway; finished
+            // ones come from cache so they keep their DOM and stop reflowing.
+            ? h('div', { className: 'ap-md' },
+              index === messages.length - 1 && !message.done
+                ? renderMarkdown(message.text)
+                : renderMarkdownCached(message.text))
+            : (message.done || busy ? '' : h('span', { style: { opacity: 0.6 } }, '…'))),
+        // Cost is metadata, not the answer: keep it outside the bubble.
+        message.cost
+          ? h('div', { className: 'ap-foot' }, `成本 ≈ $${Number(message.cost).toFixed(4)}`)
+          : null,
+        message.role === 'assistant' && message.done
+          ? h('div', { className: 'ap-turn-actions' },
+            h('button', {
+              className: 'ap-link',
+              onClick: () => retryTurn(index),
+              title: '重试：删掉这一轮的回答，重发上一句',
+              'aria-label': '重试',
+            }, turnActionIcon('retry')),
+            h('button', {
+              className: 'ap-link',
+              onClick: () => forkTurn(index),
+              title: '分叉：从这里开一条新会话',
+              'aria-label': '分叉',
+            }, turnActionIcon('fork')),
+            h('button', {
+              className: 'ap-link',
+              onClick: () => copyTurn(index),
+              title: '复制这条回答',
+              'aria-label': '复制',
+            }, turnActionIcon('copy')))
+          : null)))),
+
+      showJump
+        ? h('button', { className: 'ap-jump', onClick: jumpToBottom }, '↓ 有新的内容')
+        : null),
+
+            h('div', { className: 'ap-compose', style: showTerm ? { display: 'none' } : undefined },
+      // Queued messages sit right above the input, numbered, each with ↑ (move
+      // to the head) and × (drop) — the user asked to see what is waiting.
+      queue.length
+        ? h('div', { className: 'ap-queue' },
+          queue.map((item, index) => h('div', { key: item.id || index, className: 'ap-queue-item' },
+            h('span', { className: 'ap-queue-num' }, `${index + 1}`),
+            h('span', { className: 'ap-queue-text', title: item.text }, item.text),
+            h('button', {
+              className: 'ap-queue-btn',
+              title: '提到队首：这一轮结束立刻发',
+              onClick: () => promoteQueued(item),
+            }, '↑'),
+            h('button', {
+              className: 'ap-queue-btn',
+              title: '取消这条排队',
+              onClick: () => dropQueued(item.id),
+            }, '×'))))
+        : null,
+      attachments.length
+        ? h('div', { className: 'ap-attachments' },
+          attachments.map((item) => h('div', { key: item.id, className: 'ap-att' },
+            h('img', { src: item.dataUrl, alt: item.name, title: item.name }),
+            h('button', {
+              className: 'ap-att-x',
+              title: '移除',
+              onClick: () => setAttachments((list) => list.filter((entry) => entry.id !== item.id)),
+            }, '×'))))
+        : null,
+      // 不会写提示词的人：四个起手式，点一下把骨架填进输入框。
+      h('div', { className: 'ap-quick' },
+        QUICK.map((item) => h('button', {
+          key: item.label,
+          className: 'ap-quick-chip',
+          disabled: busy,
+          title: '点一下把起手式填进输入框，空白处补上你的内容再发',
+          onClick: () => { store.set({ input: item.text }); inputRef.current?.focus(); },
+        }, item.label))),
+      h('textarea', {
+        ref: inputRef,
+        className: 'ap-textarea',
+        value: input,
+        onChange: (event) => store.set({ input: event.target.value }),
+        onKeyDown,
+        rows: 2,
+        placeholder: pendingApproval
+          ? `有 ${pendingApproval} 个审批等你点「允许 / 拒绝」`
+          : busy ? '正在运行…' : `给 ${label(cli)} 派任务，Enter 发送，Shift+Enter 换行`,
+      }),
+      h('input', {
+        ref: fileRef,
+        type: 'file',
+        accept: 'image/*,video/*',
+        multiple: true,
+        style: { display: 'none' },
+        onChange: onFiles,
+      }),
+      // Toolbar inside the card, the way the host's composer does it: quiet
+      // controls on the left, the send action alone on the right.
+      h('div', { className: 'ap-toolbar' },
+        h('button', {
+          className: 'ap-tool',
+          onClick: pickFiles,
+          disabled: busy,
+          title: '添加图片或视频（视频会自动抽 3 帧）',
+        }, '＋'),
+        (customModel || (model && !modelChoices(models).includes(model) && model !== models.current))
+          ? h('input', {
+            className: 'ap-model ap-model-input',
+            value: model,
+            autoFocus: true,
+            placeholder: modelDefaultLabel(models),
+            onChange: (event) => store.set({ model: event.target.value }),
+            title: '只对下一轮生效；清空并确认就回到配置里的模型',
+          })
+          : h('select', {
+            className: 'ap-model',
+            value: model,
+            onChange: (event) => {
+              if (event.target.value === '__custom') { setCustomModel(true); return; }
+              setCustomModel(false);
+              store.set({ model: event.target.value });
+            },
+            title: models.source || '配置里的模型',
+          },
+          h('option', { value: '' }, modelDefaultLabel(models)),
+          modelChoices(models).map((option) => h('option', { key: option, value: option },
+            modelHint(option) ? `${option}（${modelHint(option)}）` : option)),
+          h('option', { value: '__custom' }, '自定义…')),
+        h('select', {
+          className: 'ap-perm',
+          value: permission,
+          onChange: (event) => store.set({ permission: event.target.value }),
+          title: '它能不能不问你直接动文件',
+        },
+        permissionOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label))),
+        h('select', {
+          className: 'ap-think',
+          value: thinking,
+          onChange: (event) => store.set({ thinking: event.target.value }),
+          title: '思考深度：越深越慢但推理更充分（默认＝CLI 自己的设置）',
+        },
+        h('option', { value: '' }, '思考：跟随 CLI 配置'),
+        thinkingOptions.map((option) => h('option', { key: option, value: option }, option))),
+        customModel
+          ? h('button', {
+            className: 'ap-chip',
+            onClick: () => { setCustomModel(false); store.set({ model: '' }); },
+            title: '回到配置里的模型',
+          }, '用默认')
+          : null,
+        // Only claude / codex keep a "default model" line the panel may write.
+        // The other four keep it in their own files, which the panel refuses to
+        // touch, so the button stays disabled and points at the skill instead.
+        cli === 'claude' || cli === 'codex'
+          ? h('button', {
+            className: 'ap-chip',
+            disabled: !model.trim(),
+            onClick: saveModelAsDefault,
+            title: '把这里填的模型写进该 CLI 自己的配置文件，成为它以后的默认模型（会先备份原文件）',
+          }, '设为默认')
+          : h('button', {
+            className: 'ap-chip',
+            disabled: true,
+            title: '这一家的默认模型由它自己的命令改（面板不改它的配置文件）—— 让 DSH 按 pi-tower 技能帮你改',
+          }, '设为默认'),
+        h('span', { className: 'ap-note' },
+          modelNote || (busy ? '运行中…' : (sessionId ? '可继续追问' : '新会话'))),
+        h('button', {
+          className: `ap-send${busy ? ' is-stop' : ''}`,
+          onClick: busy ? stop : send,
+          disabled: !busy && !input.trim() && attachments.length === 0,
+          title: busy ? '停止这一轮' : '发送（Enter）',
+        }, busy ? h('span', { className: 'ap-send-square' }) : '↑'))),
+
+      statusLine),
+
+      showRail && !showHome ? h('aside', { className: 'ap-rail' },
+      h('div', { className: 'ap-rail-title' }, '会话'),
+      h('div', { className: 'ap-threads' },
+        threads.map((thread) => h('button', {
+          key: thread.key,
+          className: `ap-thread${thread.key === activeKey ? ' is-on' : ''}`,
+          title: thread.title || '未命名',
+          onClick: () => store.openThread(thread.key),
+        },
+        h('span', { className: 'ap-thread-bar' }),
+        h('span', { className: 'ap-thread-title' }, thread.title || '未命名')))),
+      h('div', { className: 'ap-rail-row' }, h('span', { className: 'ap-rail-key' }, '模型'),
+        h('span', { className: 'ap-rail-val', title: models.current || '' },
+          (models.current || 'CLI 默认') + (modelHint(models.current) ? ` · ${modelHint(models.current)}` : ''))),
+      h('div', { className: 'ap-rail-row' }, h('span', { className: 'ap-rail-key' }, '权限'),
+        h('span', { className: 'ap-rail-val' },
+          (permissionOptions.find((option) => option.value === (permission || '')) || permissionOptions[0]).label)),
+      h('div', { className: 'ap-rail-row' }, h('span', { className: 'ap-rail-key' }, '会话 id'),
+        h('span', { className: 'ap-rail-val', title: sessionId || '' }, sessionId || '未建立')),
+      h('div', { className: 'ap-rail-row' }, h('span', { className: 'ap-rail-key' }, '本轮成本'),
+        h('span', { className: 'ap-rail-val' }, `$${totalCost(messages).toFixed(4)}`)),
+      h('div', { className: 'ap-rail-title', style: { marginTop: 4 } },
+        `改动文件 ${messages.reduce((sum, message) => sum + (message.diffs?.length ?? 0), 0)}`),
+      (() => {
+        const files = [...new Set(messages.flatMap((message) => (message.diffs || []).map((diff) => diff.path)).filter(Boolean))];
+        return files.length
+          ? files.slice(-14).map((file) => h('div', { key: file, className: 'ap-rail-file', title: file }, file))
+          : h('div', { className: 'ap-rail-file', style: { color: FAINT } }, '这一轮还没有改文件');
+      })(),
+      h('div', { className: 'ap-rail-title', style: { marginTop: 4 } }, '提示'),
+      h('div', { className: 'ap-rail-file', style: { whiteSpace: 'normal', lineHeight: 1.7, color: FAINT } },
+        'Enter 发送 · Shift+Enter 换行 · 工具调用折在气泡顶部')) : null)));
+    }
+
+    /**
+     * Shared "who is working" poller for the sidebar icons. The panel's own store
+     * only knows about turns started from this browser tab, and it stops being
+     * rendered the moment another panel takes the main slot — which is exactly
+     * when the user wants to know that an agent is still busy. So the truth comes
+     * from the host (`/health`), polled once for all six icons.
+     */
+    const BUSY_HUB = (() => {
+      const listeners = new Set()
+      let snapshot = {}
+      let timer = null
+      let inFlight = false
+      const tick = async () => {
+        if (inFlight) return
+        inFlight = true
+        try {
+          const response = await fetch('/dsh-ai-panel/health')
+          const data = await response.json()
+          const next = {}
+          for (const agent of data.agents ?? []) next[agent.cli] = agent.bot?.state === 'working'
+          const changed = JSON.stringify(next) !== JSON.stringify(snapshot)
+          snapshot = next
+          if (changed) for (const notify of listeners) notify()
+        } catch {
+          /* host asleep: keep the last snapshot */
+        } finally {
+          inFlight = false
+        }
+      }
+      return {
+        get: () => snapshot,
+        subscribe: (notify) => {
+          listeners.add(notify)
+          if (!timer) {
+            void tick()
+            timer = setInterval(tick, 5000)
+          }
+          return () => {
+            listeners.delete(notify)
+            if (!listeners.size) {
+              clearInterval(timer)
+              timer = null
+            }
+          }
+        },
+      }
+    })()
+
+    /**
+     * 找「整行」的盒子：图标格被宿主裁没或换掉时，用离它最近的、有真实尺寸的祖先来锚定浮标。
+     */
+    function rowBoxOf(node) {
+      let el = node
+      for (let i = 0; i < 6 && el; i += 1) {
+        const rect = el.getBoundingClientRect()
+        if (rect.height >= 16 && rect.width >= 20) return { el, rect }
+        el = el.parentElement
+      }
+      return null
+    }
+
+    /**
+     * The sidebar row shows our icon and the host's own label, so activity has
+     * to ride on the icon: a turning ring on the icon while that CLI is
+     * mid-turn.
+     *
+     * ★ 宿主在「这一行被选中」时很可能换渲染路径/裁剪宽度 ⇒ 图标格可能整体不可见。
+     *   所以这里每 500ms 实测一次图标格，**一旦看不见就把转环改画到 body 上**
+     *   （`.ap-side-float`，fixed 定位、锚定整行右侧），顺带把实测结果报给
+     *   `/term-geom`（stage=side-probe），下次出问题不必再靠猜。
+     */
+    /**
+     * 塔台的「谁在飞」浮标：右下角一条胶囊，列出此刻还在跑的 agent 与已跑时长。
+     * ★ 为什么另起一个：侧栏那一行是**宿主的**，我们只借了个图标格，而宿主在
+     *   「该行被选中」时的渲染方式我们控制不了（v61/v62 两次都被它吃掉）。
+     *   这个浮标画在 document.body 上，与宿主布局无关，点进任何面板都看得见。
+     */
+    const BUSY_HUD = (() => {
+      let box = null
+      let started = new Map()
+      let timer = null
+      let unsubscribe = null
+      let watcher = null
+      let lastSig = ''
+      const report = (payload) => {
+        fetch('/dsh-ai-panel/term-geom', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ stage: 'hud', ...payload }),
+        }).catch(() => {})
+      }
+      const ensure = () => {
+        if (box && box.isConnected) return box
+        if (!document.body) return null
+        box = document.createElement('div')
+        box.className = 'ap-hud'
+        document.body.appendChild(box)
+        return box
+      }
+      /**
+       * 宿主在某些视图下会重排/清空 body 的直接子节点（我们的浮标也会被顺手摘掉）。
+       * 与其每次解释「怎么又没了」，不如自己看着：一旦发现自己不在文档里，就挂回去。
+       */
+      const watch = () => {
+        if (watcher || !document.body || typeof MutationObserver !== 'function') return
+        watcher = new MutationObserver(() => {
+          if (box && !box.isConnected) {
+            box = null
+            report({ reason: 'reattach' })
+            paint()
+          }
+        })
+        watcher.observe(document.body, { childList: true })
+      }
+      const clock = (ms) => {
+        const total = Math.max(0, Math.round(ms / 1000))
+        return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+      }
+      const paint = () => {
+        const snapshot = BUSY_HUB.get()
+        const now = Date.now()
+        for (const cli of Object.keys(snapshot)) {
+          if (snapshot[cli]) { if (!started.has(cli)) started.set(cli, now) } else started.delete(cli)
+        }
+        const busy = Object.keys(snapshot).filter((cli) => snapshot[cli])
+        const el = ensure()
+        if (!el) return
+        watch()
+        const sig = JSON.stringify([busy, busy.length ? 1 : 0])
+        if (sig !== lastSig) {
+          lastSig = sig
+          report({ shown: busy.length > 0, chips: busy })
+        }
+        if (!busy.length) {
+          el.replaceChildren()
+          el.style.display = 'none'
+          if (timer) { clearInterval(timer); timer = null }
+          return
+        }
+        el.style.display = 'flex'
+        const chips = busy.map((cli) => {
+          const chip = document.createElement('div')
+          chip.className = 'ap-hud-chip'
+          const dot = document.createElement('span')
+          dot.className = 'ap-hud-dot'
+          const name = document.createElement('b')
+          name.textContent = label(cli)
+          const time = document.createElement('span')
+          time.className = 'ap-hud-time'
+          time.textContent = `正在工作 ${clock(now - (started.get(cli) || now))}`
+          chip.append(dot, name, time)
+          return chip
+        })
+        el.replaceChildren(...chips)
+        if (!timer) timer = setInterval(paint, 1000)
+      }
+      return {
+        start() {
+          ensureGlobalCss()
+          if (unsubscribe) return
+          unsubscribe = BUSY_HUB.subscribe(paint)
+          paint()
+        },
+        stop() {
+          if (unsubscribe) { unsubscribe(); unsubscribe = null }
+          if (watcher) { watcher.disconnect(); watcher = null }
+          if (timer) { clearInterval(timer); timer = null }
+          if (box) { box.remove(); box = null }
+          started = new Map()
+          lastSig = ''
+        },
+      }
+    })()
+
+    function SidebarIcon({ cli, ...rest }) {
+      const store = STORES[cli]
+      const state = React.useSyncExternalStore(store.subscribe, store.get, store.get)
+      // Host truth as well: a turn keeps running while the user is looking at
+      // another panel (or another browser tab), and that is when it matters.
+      const live = React.useSyncExternalStore(BUSY_HUB.subscribe, BUSY_HUB.get, BUSY_HUB.get)
+      const busy = Boolean(state.busy) || Boolean(live[cli])
+      const hostRef = React.useRef(null)
+      const floatRef = React.useRef(null)
+      // 诊断用：图标何时被挂载/卸载（宿主在选中该行时是否换了渲染路径）
+      React.useEffect(() => {
+        const post = (stage) => fetch('/dsh-ai-panel/term-geom', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ stage, cli }),
+        }).catch(() => {})
+        post('icon-mount')
+        return () => post('icon-unmount')
+      }, [cli])
+      React.useEffect(() => {
+        const dropFloat = () => {
+          if (floatRef.current) {
+            floatRef.current.remove()
+            floatRef.current = null
+          }
+        }
+        if (!busy) {
+          dropFloat()
+          return undefined
+        }
+        let lastSig = ''
+        let stopped = false
+        let lastGood = null
+        const report = (payload) => {
+          fetch('/dsh-ai-panel/term-geom', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ stage: 'side-probe', cli, ...payload }),
+          }).catch(() => {})
+        }
+        const sample = () => {
+          if (stopped) return
+          const node = hostRef.current
+          let info = { connected: false, why: 'no-ref' }
+          if (node && !node.isConnected) info = { connected: false, why: 'detached' }
+          else if (node) {
+            const rect = node.getBoundingClientRect()
+            const style = window.getComputedStyle(node)
+            const parent = node.parentElement
+            const parentStyle = parent ? window.getComputedStyle(parent) : null
+            info = {
+              connected: true,
+              x: Math.round(rect.left),
+              y: Math.round(rect.top),
+              w: Math.round(rect.width),
+              h: Math.round(rect.height),
+              disp: style.display,
+              vis: style.visibility,
+              op: style.opacity,
+              pOverflow: parentStyle ? parentStyle.overflow : '',
+              pW: parent ? Math.round(parent.getBoundingClientRect().width) : 0,
+              ringIn: Boolean(node.querySelector('.ap-side-ring')),
+            }
+          }
+          const visible = Boolean(info.connected)
+            && Number(info.w) >= 4 && Number(info.h) >= 4
+            && info.disp !== 'none' && info.vis !== 'hidden' && Number(info.op || 1) > 0.05
+          // 还有一种更阴的情况：图标格尺寸正常，但宿主把别的东西盖在它上面（高亮层/遮罩），
+          // 于是我们的转环画了却看不见。用命中测试看它还在不在最上面几层。
+          let occluded = false
+          let onTop = ''
+          if (visible && node && typeof document.elementsFromPoint === 'function') {
+            const rect = node.getBoundingClientRect()
+            const stack = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) || []
+            const mine = (el) => el === node || node.contains(el)
+            if (stack.length && !stack.slice(0, 3).some(mine)) {
+              occluded = true
+              const cover = stack[0]
+              onTop = `${cover.tagName}${cover.className && typeof cover.className === 'string' ? `.${cover.className.split(' ')[0]}` : ''}`
+            }
+          }
+          // 图标格看不见（或被盖住）时：先用「它最后一次看得见时的位置」，那是唯一可靠的锚点
+          // （宿主若把整行内容换掉，我们的节点会被摘掉，量任何东西都量不到）。
+          let anchor = null
+          if (visible && !occluded && node) {
+            const rect = node.getBoundingClientRect()
+            lastGood = { right: rect.right, top: rect.top, height: rect.height }
+            anchor = null
+          } else {
+            const box = rowBoxOf(node)
+            anchor = box ? { right: box.rect.right, top: box.rect.top, height: box.rect.height } : lastGood
+          }
+          if (anchor) {
+            if (!floatRef.current || !floatRef.current.isConnected) {
+              const float = document.createElement('span')
+              float.className = 'ap-side-float'
+              float.title = '正在工作'
+              document.body.appendChild(float)
+              floatRef.current = float
+            }
+            floatRef.current.style.left = `${Math.round(anchor.right - 13)}px`
+            floatRef.current.style.top = `${Math.round(anchor.top + (anchor.height || 14) / 2 - 7)}px`
+          } else {
+            dropFloat()
+          }
+          const sig = JSON.stringify([info, visible, occluded, onTop, Boolean(anchor)])
+          if (sig !== lastSig) {
+            lastSig = sig
+            report({ ...info, visible, occluded, onTop, floated: Boolean(anchor) })
+          }
+        }
+        sample()
+        const timer = setInterval(sample, 500)
+        return () => {
+          stopped = true
+          clearInterval(timer)
+          dropFloat()
+        }
+      }, [cli, busy])
+      return h('span', { className: `ap-side${busy ? ' is-busy' : ''}`, ref: hostRef, 'data-ap-cli': cli },
+        h(Icon, { ...rest, cli }),
+        // 转圈画在图标自己的格子里（用绝对定位叠在图标上），不再作为「图标旁边的兄弟节点」——
+        // 宿主在选中该行时可能换渲染路径/裁剪宽度，兄弟节点会被吃掉，而叠在图标上的不会。
+        busy ? h('span', { className: 'ap-side-ring', title: '正在工作', role: 'img', 'aria-label': '正在工作' }) : null);
+    }
+
+    const ClaudePanel = () => h(Boundary, null, h(Panel, { cli: 'claude' }));
+    const CodexPanel = () => h(Boundary, null, h(Panel, { cli: 'codex' }));
+    const HermesPanel = () => h(Boundary, null, h(Panel, { cli: 'hermes' }));
+    const PiPanel = () => h(Boundary, null, h(Panel, { cli: 'pi' }));
+    const OpenClawPanel = () => h(Boundary, null, h(Panel, { cli: 'openclaw' }));
+    const OpenCodePanel = () => h(Boundary, null, h(Panel, { cli: 'opencode' }));
+    const ClaudeIcon = (props) => h(SidebarIcon, { ...props, cli: 'claude' });
+    const CodexIcon = (props) => h(SidebarIcon, { ...props, cli: 'codex' });
+    const HermesIcon = (props) => h(SidebarIcon, { ...props, cli: 'hermes' });
+    const PiIcon = (props) => h(SidebarIcon, { ...props, cli: 'pi' });
+    const OpenClawIcon = (props) => h(SidebarIcon, { ...props, cli: 'openclaw' });
+    const OpenCodeIcon = (props) => h(SidebarIcon, { ...props, cli: 'opencode' });
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        // 画在面板之外的东西（侧栏状态点、谁在飞浮标）必须有不随面板消失的样式
+        ensureGlobalCss()
+        // 右下角的「谁在飞」浮标：跟插件同生命周期（disable 时不留下孤儿节点）。
+        // ctx.effect 是 Cordis 内核能力，不是服务；真机上按理都在，这里仍做一层防御，
+        // 免得将来某版客户端容器少了它就带崩整个 apply（六个面板一起注册失败）。
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(() => {
+            BUSY_HUD.start()
+            return () => BUSY_HUD.stop()
+          })
+        } else {
+          BUSY_HUD.start()
+        }
+        const entries = [
+          { id: 'ai-claude', label: 'Claude', icon: ClaudeIcon, panel: ClaudePanel },
+          { id: 'ai-codex', label: 'Codex', icon: CodexIcon, panel: CodexPanel },
+          { id: 'ai-hermes', label: 'Hermes', icon: HermesIcon, panel: HermesPanel },
+          { id: 'ai-pi', label: 'Pi', icon: PiIcon, panel: PiPanel },
+          { id: 'ai-openclaw', label: 'OpenClaw', icon: OpenClawIcon, panel: OpenClawPanel },
+          { id: 'ai-opencode', label: 'OpenCode', icon: OpenCodeIcon, panel: OpenCodePanel },
+        ];
+        for (const entry of entries) {
+          ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+            name: 'sidebar.panellist', id: entry.id, order: 60, label: entry.label,
+          }, entry.icon));
+          // `main` is a KEYED slot: the layout resolves a panel by
+          // `entry.options.key`, so the id must be passed as `key` — with
+          // `id` alone, layout.selectPanel() throws "not registered" on click.
+          ctx.slots.inject('main', () => ctx.slots.register({
+            name: 'main', key: entry.id, order: 60,
+          }, entry.panel));
+        }
+      },
+    };
+  },
+});

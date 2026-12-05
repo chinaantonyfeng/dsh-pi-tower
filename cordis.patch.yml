@@ -1,0 +1,9 @@
+- insert:
+    - id: ai-panel
+      name: 'dsh-pi-tower'
+      config:
+        # 路径留空 = 自动发现（PATH / npm 全局目录 / 常见安装位置）。
+        # 要固定某一家，就写绝对路径；也可以让 DSH 用 ai_panel_setup 工具写。
+        autoDiscover: true
+        # 多久没有任何输出才算卡住（不是整轮上限：只要还在流式输出就一直等）
+        idleTimeoutMs: 600000

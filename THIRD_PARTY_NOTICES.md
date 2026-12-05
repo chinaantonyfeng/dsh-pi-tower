@@ -1,0 +1,37 @@
+# 第三方声明（THIRD_PARTY_NOTICES）
+
+本项目（PI TOWER / 派塔台）是 DeepSeek Harness 的**第三方插件**，不是 DeepSeek 官方出品，也未获其背书或授权。
+"DeepSeek Harness" 与 "DSH" 是 DeepSeek 的商标；本项目仅在描述中如实说明「基于 / 兼容 DeepSeek Harness」。
+
+## 1. 捆绑进仓库的第三方代码
+
+| 文件 | 来源 | 许可 |
+|---|---|---|
+| `static/xterm.js`、`static/xterm.css` | [@xterm/xterm](https://github.com/xtermjs/xterm.js) 6.0.0 的压缩产物 | MIT，版权归 The xterm.js authors 所有 |
+| `static/addon-fit.js` | [@xterm/addon-fit](https://github.com/xtermjs/xterm.js) 0.11.0 的压缩产物 | MIT，版权归 The xterm.js authors 所有 |
+
+MIT 许可要求在再分发时保留版权与许可声明；上述文件经过压缩，原始版权头已不可见，
+因此在此处集中声明。许可全文见 <https://github.com/xtermjs/xterm.js/blob/master/LICENSE>。
+
+## 2. 安装时由 npm 拉取的依赖（不随仓库分发）
+
+| 包 | 版本 | 许可 |
+|---|---|---|
+| `node-pty` | 1.1.0 | MIT，Microsoft Corporation |
+| `@xterm/xterm` | 6.0.0 | MIT |
+| `@xterm/addon-fit` | 0.11.0 | MIT |
+
+## 3. 图标与名称
+
+`icons/` 下的六个图标（`claude.png`、`codex.png`、`hermes.png`、`openclaw.png`、`opencode.png`、`pi.png`）
+是各命令行工具厂商的官方标识图形，取自对应 CLI 的官方安装目录，仅用于在界面上标识「这一行是哪个工具」。
+
+- Claude Code — Anthropic
+- Codex — OpenAI
+- Hermes — Nous Research
+- Pi — 其各自权利人
+- OpenClaw — 其各自权利人
+- OpenCode — 其各自权利人
+
+这些名称与图形均为各自权利人的商标或受版权保护的材料。本项目与上述厂商**无关联**，
+未获其授权或背书，也不代表它们对本项目的认可。若权利人认为此处的使用不当，请提 issue，我们会配合调整。
