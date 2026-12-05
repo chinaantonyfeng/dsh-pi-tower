@@ -142,6 +142,14 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 - **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 各家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
 - 给 Claude 的拒绝清单（`--settings`）是**运行时在本机生成**的 `~/.dsh/ai-panel-guardrails.claude.json`：拒绝 Claude 读用户自己的凭据文件（DSH 凭据库、`~/.mmx/config.json`、openclaw 的配置与 `.env`）以及面板工作目录里的 `kb-secret.env` / `db-secret.env`；它与项目已有的设置**合并**，不替换，也不改 Claude 的任何配置文件。
 - 产物通道（`/dsh-ai-panel/file`、`/dsh-ai-panel/artifacts`、`/dsh-ai-panel/open`）**只读**：不写、不删、不改任何文件，只服务工作目录内的白名单类型（细则见「能力一览 → 交付产物」）。
+- 对话与草稿存在浏览器 `localStorage`（键 `dsh-ai-panel:<cli>`，最多 24 个会话 × 200 条）。**草稿和「运行中」不落盘**；只有会话内容、当前会话、模型、权限、思考、排队这些真的变了才写一次 —— 打字不会触发写入。
+
+## 长对话为什么不卡
+
+- **输入框单独订阅草稿**（`DraftBox` / `SendButton`），面板主体订阅的是「除草稿以外」的字段 ⇒ 打字只重画输入框，不重画整段对话（`useStoreFields` 让快照引用保持不变，`useSyncExternalStore` 因此跳过渲染）。
+- **打字不再写本地存储**：写入前先比对「要落盘的那几项」是否真的变了，没变就跳过 ⇒ 旧版每敲一个字都把全部会话 `JSON.stringify` 一遍。
+- 对话正文按内容缓存成 DOM（`renderMarkdownCached`），只有还在流式输出的最后一条才每块重解析。
+- 代价：超过 200 条的旧消息会被裁掉（会话保留在各家 CLI 自己的历史里，可续接）。
 
 ## 版本口径
 

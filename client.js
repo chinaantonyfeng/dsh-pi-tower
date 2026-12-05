@@ -1272,21 +1272,47 @@ function menuIcon(name) {
       let state = restore();
       let snapshot = derive(state);
       const listeners = new Set();
+      // What the last write to localStorage held. The draft and the busy flag are
+      // never persisted, so a change that leaves every field below untouched skips
+      // the write: otherwise every keystroke re-serialised every conversation of
+      // this agent, which is what made the box lag once a thread got long.
+      const persisted = (current) => ({
+        threads: current.threads,
+        activeKey: current.activeKey,
+        model: current.model,
+        permission: current.permission,
+        thinking: current.thinking,
+        queue: current.queue,
+      });
+      // What is in storage right now is what restore() read (or a blank start), so
+      // the first keystroke has nothing to write either.
+      let written = persisted(state);
       const commit = () => {
         snapshot = derive(state);
-        try {
-          window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            threads: state.threads.map(({ key, sessionId, title, updatedAt, messages }) => ({
-              key, sessionId, title, updatedAt, messages,
-            })),
-            activeKey: state.activeKey,
-            model: state.model,
-            permission: state.permission,
-            thinking: state.thinking,
-            queue: state.queue,
-          }));
-        } catch {
-          // A full or blocked storage only costs history, never the panel.
+        const next = persisted(state);
+        const unchanged = written
+          && written.threads === next.threads
+          && written.activeKey === next.activeKey
+          && written.model === next.model
+          && written.permission === next.permission
+          && written.thinking === next.thinking
+          && written.queue === next.queue;
+        if (!unchanged) {
+          written = next;
+          try {
+            window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+              threads: state.threads.map(({ key, sessionId, title, updatedAt, messages }) => ({
+                key, sessionId, title, updatedAt, messages,
+              })),
+              activeKey: state.activeKey,
+              model: state.model,
+              permission: state.permission,
+              thinking: state.thinking,
+              queue: state.queue,
+            }));
+          } catch {
+            // A full or blocked storage only costs history, never the panel.
+          }
         }
         for (const listener of listeners) listener();
       };
@@ -2124,10 +2150,67 @@ function menuIcon(name) {
         zoom ? h(ArtifactLightbox, { path: zoom, onClose: () => setZoom('') }) : null);
     }
 
+    /**
+     * Subscribe to a few fields of a conversation store.
+     *
+     * The panel used to subscribe to the whole snapshot, so every keystroke in the
+     * box re-rendered the entire conversation behind it. Picking fields keeps the
+     * snapshot identity stable while only the draft changes, which is what
+     * useSyncExternalStore needs in order to skip the render.
+     */
+    function useStoreFields(store, fields) {
+      const cache = React.useRef(null);
+      const get = React.useCallback(() => {
+        const current = store.get();
+        const hit = cache.current;
+        if (hit && hit.state === current) return hit.value;
+        if (hit && fields.every((field) => hit.value[field] === current[field])) {
+          hit.state = current;
+          return hit.value;
+        }
+        const value = {};
+        for (const field of fields) value[field] = current[field];
+        cache.current = { state: current, value };
+        return value;
+      }, [store, fields]);
+      return React.useSyncExternalStore(store.subscribe, get, get);
+    }
+
+    // Everything the panel draws, except the draft: the draft is read through
+    // store.get() where it is needed, so typing never re-renders the conversation.
+    const PANEL_FIELDS = ['messages', 'sessionId', 'busy', 'threads', 'activeKey', 'model', 'permission', 'thinking', 'queue'];
+    const DRAFT_FIELDS = ['input'];
+    const BUSY_FIELDS = ['busy'];
+
+    /** The draft box on its own, so typing re-renders this and nothing else. */
+    function DraftBox({ store, inputRef, onKeyDown, placeholder }) {
+      const { input } = useStoreFields(store, DRAFT_FIELDS);
+      return h('textarea', {
+        ref: inputRef,
+        className: 'ap-textarea',
+        value: input,
+        onChange: (event) => store.set({ input: event.target.value }),
+        onKeyDown,
+        rows: 2,
+        placeholder,
+      });
+    }
+
+    /** Send / stop: whether it is enabled depends on the draft. */
+    function SendButton({ store, busy, hasAttachments, onSend, onStop }) {
+      const { input } = useStoreFields(store, DRAFT_FIELDS);
+      return h('button', {
+        className: `ap-send${busy ? ' is-stop' : ''}`,
+        onClick: busy ? onStop : onSend,
+        disabled: !busy && !input.trim() && !hasAttachments,
+        title: busy ? '停止这一轮' : '发送（Enter）',
+      }, busy ? h('span', { className: 'ap-send-square' }) : '↑');
+    }
+
     function Panel({ cli }) {
       const store = STORES[cli];
-      const state = React.useSyncExternalStore(store.subscribe, store.get, store.get);
-      const { messages, sessionId, input, busy, threads, activeKey, model, permission, thinking, queue } = state;
+      const state = useStoreFields(store, PANEL_FIELDS);
+      const { messages, sessionId, busy, threads, activeKey, model, permission, thinking, queue } = state;
       const scrollRef = React.useRef(null);
       const inputRef = React.useRef(null);
       const abortRef = React.useRef(null);
@@ -2659,7 +2742,7 @@ function menuIcon(name) {
 
       const send = async (override) => {
         const current = STORES[cli].get();
-        const text = override ? String(override.text ?? '') : state.input.trim();
+        const text = override ? String(override.text ?? '') : String(current.input || '').trim();
         const pictures = override ? (override.pictures || []) : attachments.map((item) => item.dataUrl);
         if (!text && !pictures.length) return;
         // While a CLI is running, a new message waits in the queue instead of
@@ -3063,7 +3146,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v76'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v77'),
         h('div', { className: 'ap-actions' },
           h('button', {
             className: `ap-chip${showHome ? ' is-on' : ''}`,
@@ -3467,13 +3550,10 @@ function menuIcon(name) {
           title: '点一下把起手式填进输入框，空白处补上你的内容再发',
           onClick: () => { store.set({ input: item.text }); inputRef.current?.focus(); },
         }, item.label))),
-      h('textarea', {
-        ref: inputRef,
-        className: 'ap-textarea',
-        value: input,
-        onChange: (event) => store.set({ input: event.target.value }),
+      h(DraftBox, {
+        store,
+        inputRef,
         onKeyDown,
-        rows: 2,
         placeholder: pendingApproval
           ? `有 ${pendingApproval} 个审批等你点「允许 / 拒绝」`
           : busy ? '正在运行…' : `给 ${label(cli)} 派任务，Enter 发送，Shift+Enter 换行`,
@@ -3573,12 +3653,15 @@ function menuIcon(name) {
           }, '设为默认'),
         h('span', { className: 'ap-note' },
           modelNote || (busy ? '运行中…' : (sessionId ? '可继续追问' : '新会话'))),
-        h('button', {
-          className: `ap-send${busy ? ' is-stop' : ''}`,
-          onClick: busy ? stop : send,
-          disabled: !busy && !input.trim() && attachments.length === 0,
-          title: busy ? '停止这一轮' : '发送（Enter）',
-        }, busy ? h('span', { className: 'ap-send-square' }) : '↑'))),
+        // Clicking must send the draft, so the handler takes no event argument:
+        // send(override) would read `override.text` from the click event and send nothing.
+        h(SendButton, {
+          store,
+          busy,
+          hasAttachments: attachments.length > 0,
+          onSend: () => { void send(); },
+          onStop: () => stop(),
+        }))),
 
       statusLine),
 
@@ -3792,7 +3875,7 @@ function menuIcon(name) {
 
     function SidebarIcon({ cli, ...rest }) {
       const store = STORES[cli]
-      const state = React.useSyncExternalStore(store.subscribe, store.get, store.get)
+      const state = useStoreFields(store, BUSY_FIELDS)
       // Host truth as well: a turn keeps running while the user is looking at
       // another panel (or another browser tab), and that is when it matters.
       const live = React.useSyncExternalStore(BUSY_HUB.subscribe, BUSY_HUB.get, BUSY_HUB.get)
