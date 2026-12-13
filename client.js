@@ -224,6 +224,15 @@ window.__ModuleLoader__.load({
       const text = String(raw ?? '').trim();
       if (!text) return null;
       const table = [
+        // 连接被掐断时浏览器只给一句 `network error` / `terminated`，看不出
+        // 发生了什么：这几乎都是「页面刷新 / 插件重载 / 网络中断」把 SSE 断了，
+        // 而不是 CLI 报错（CLI 那边的报错会带 4xx/5xx 或 exit 码）。
+        [/network error|TypeError: terminated|failed to fetch|ERR_NETWORK/i,
+          '与面板的连接断了', '页面刷新、插件重载或网络中断都会这样；这一轮可能已经被中断，重发一次即可。'],
+        // codex 的只读沙箱会直接拒绝「创建进程」，它自己会说成
+        // 「the approval layer is failing」—— 用户看不出这是权限设置。
+        [/blocked by policy|rejected by the sandbox|approval layer|approval_policy/i,
+          '权限是「只读」，它没能执行命令', '把下方「权限」改成「完全放行」再发一次（只读模式下 codex 连 echo 都跑不了）。'],
         [/401|authentication_error|invalid[\s_]?api[\s_]?key|login fail|unauthorized/i,
           '密钥没读到或不对', '点右上角「体检」看这一格；或检查环境变量里的密钥是否填对。'],
         [/402|insufficient balance|quota exceeded|余额|额度/i,
@@ -1202,6 +1211,22 @@ function menuIcon(name) {
       };
     }
 
+    /**
+     * ★ pi 是唯一一个「面板自己发号」的 agent：它的 rpc 事件流不报会话 id
+     * （官方 docs/json.md 事件表里没有 session 事件），而 `--session-id` 的语义是
+     * 「有就续、没有就建」。所以 pi 的对话一出生就带一个面板生成的 UUID，对话轮次
+     * 与终端页签从一开始就指向同一个会话 —— 否则终端只能另开一个空会话。
+     */
+    function newThreadFor(cli, sessionId = null, title = '') {
+      const generated = () => {
+        try {
+          if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+        } catch { /* fall through */ }
+        return `pi-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+      };
+      return newThread(sessionId ?? (cli === 'pi' ? generated() : null), title);
+    }
+
     function createConversationStore(cli) {
       const STORAGE_KEY = `dsh-ai-panel:${cli}`;
       const MAX_THREADS = 24;
@@ -1211,7 +1236,7 @@ function menuIcon(name) {
         messages: thread.messages.slice(-MAX_MESSAGES).map((message) => ({ ...message, done: true })),
       });
       const blank = () => {
-        const thread = newThread();
+        const thread = newThreadFor(cli);
         return { threads: [thread], activeKey: thread.key, input: '', busy: false, model: '', permission: '', thinking: '', queue: [] };
       };
       const restore = () => {
@@ -1221,7 +1246,7 @@ function menuIcon(name) {
           const saved = JSON.parse(raw);
           // Older builds stored one conversation flat; migrate it into a thread.
           if (Array.isArray(saved.messages)) {
-            const thread = settle({ ...newThread(saved.sessionId || null), messages: saved.messages });
+            const thread = settle({ ...newThreadFor(cli, saved.sessionId || null), messages: saved.messages });
             return { threads: [thread], activeKey: thread.key, input: '', busy: false, model: '', permission: '', thinking: '', queue: [] };
           }
           const threads = (Array.isArray(saved.threads) ? saved.threads : [])
@@ -1332,7 +1357,7 @@ function menuIcon(name) {
           commit();
         },
         startThread: () => {
-          const thread = newThread();
+          const thread = newThreadFor(cli);
           state = { ...state, threads: [thread, ...state.threads].slice(0, MAX_THREADS), activeKey: thread.key };
           commit();
         },
@@ -1348,7 +1373,7 @@ function menuIcon(name) {
         removeThread: (key) => {
           const left = state.threads.filter((thread) => thread.key !== key);
           if (left.length === 0) {
-            const thread = newThread();
+            const thread = newThreadFor(cli);
             state = { ...state, threads: [thread], activeKey: thread.key };
           } else {
             state = {
@@ -2463,6 +2488,12 @@ function menuIcon(name) {
           .then((res) => res.json())
           .then((data) => {
             if (!alive || !data.ok) return;
+            // 刷新页面不会打断正在跑的这一轮（服务端已经不再因断开而杀进程），
+            // 所以要把「它还在跑」接回来：发送键变「停止」，用户随时能真的停。
+            if (data.running && data.running.running) {
+              STORES[cli].set({ busy: true });
+              setModelNote(`上一轮还在跑（已 ${data.running.seconds} 秒）——点发送键可以停止它`);
+            }
             // An old host does not know a newer agent and answers as if it were
             // claude (models, icon, history). Listing another CLI's models here
             // would be a lie, so the box says so instead.
@@ -2601,8 +2632,16 @@ function menuIcon(name) {
         }).catch(() => {});
       };
 
-      /** Abort the running CLI: the request closes, the host kills the child. */
+      /**
+       * 停止这一轮。★ 断开连接本身已经不代表停止了（浏览器刷新 / 网络抖动都会
+       * 断），所以先明确告诉服务端「是用户在点停止」，再断开这一条流。
+       */
       const stop = () => {
+        fetch('/dsh-ai-panel/stop', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ cli }),
+        }).catch(() => {});
         const controller = abortRef.current;
         abortRef.current = null;
         if (controller) controller.abort();
@@ -2900,7 +2939,7 @@ function menuIcon(name) {
       /** Copy this conversation up to `index` into a new thread (new CLI session). */
       const forkTurn = (index) => {
         const current = STORES[cli].get();
-        const thread = newThread(null, `分叉 · ${String(current.title || '未命名').slice(0, 40)}`);
+        const thread = newThreadFor(cli, null, `分叉 · ${String(current.title || '未命名').slice(0, 40)}`);
         thread.messages = current.messages.slice(0, index + 1).map((message) => ({ ...message, done: true }));
         thread.updatedAt = Date.now();
         store.addThread(thread);
@@ -3146,7 +3185,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v77'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v80'),
         h('div', { className: 'ap-actions' },
           h('button', {
             className: `ap-chip${showHome ? ' is-on' : ''}`,

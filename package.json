@@ -1,6 +1,6 @@
 {
   "name": "dsh-pi-tower",
-  "version": "1.77.0",
+  "version": "1.82.2",
   "license": "MIT",
   "homepage": "https://github.com/chinaantonyfeng/dsh-pi-tower#readme",
   "repository": {
@@ -21,6 +21,7 @@
   "files": [
     "index.js",
     "client.js",
+    "model-hub.js",
     "discover.js",
     "artifacts.js",
     "cordis.patch.yml",

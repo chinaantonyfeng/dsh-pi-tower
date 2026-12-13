@@ -22,6 +22,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { AGENTS, probe as probeAgents, resolveShim, effectiveCwd } from './discover.js'
 import { registerArtifactRoutes } from './artifacts.js'
+import {
+  HUB_CLIS, applyClaude, credentialValue, hubOptions, hubProviderOf, hubProviders, syncModelHub,
+} from './model-hub.js'
 
 // node-pty is a native addon installed into this package's own node_modules; it
 // is optional so a missing build degrades to "terminal tab unavailable" instead
@@ -49,12 +52,19 @@ const DEFAULTS = {
   /** Default working directory for a task; the CLI inherits nothing else. */
   cwd: '',
   /**
-   * A run is judged stuck only when it has produced no output for this long.
-   * There is no cap on the whole run: a long task that keeps streaming is fine.
+   * 判定「卡住」的唯一依据是**进程还在不在**，不是它多久没说话。
+   * 一个长任务在一条命令里待上半小时是正常的工作状态（pi 跑 OCR、codex 跑构建
+   * 都是这样），静默≠卡住，所以默认**不按静默杀**（0 = 关）。真要上限就显式
+   * 配一个毫秒数；进程自己退出、用户点停止、插件卸载这三条路都不受影响。
    */
-  idleTimeoutMs: 600_000,
+  idleTimeoutMs: 0,
   /** Legacy name for the same knob; still read when idleTimeoutMs is absent. */
   timeoutMs: 0,
+  /**
+   * 没人看了（浏览器断开）时，这一轮最多再让它跑多久。默认 2 小时：够跑完一个
+   * 长任务，又不至于留下永久的僵尸进程。
+   */
+  orphanCapMs: 2 * 60 * 60_000,
   /** Per-CLI working directories; when they exist they win over the shared cwd. */
   codexCwd: '',
   claudeCwd: '',
@@ -78,6 +88,19 @@ const DEFAULTS = {
    */
   mcodePath: '',
   mcodeCwd: '',
+  /**
+   * mcode's data root (`MINIMAX_DATA_DIR`). Empty = let it use its default
+   * (`~/.minimax`), which the desktop app also reads — so a panel-driven
+   * version bump can migrate the config the desktop app depends on. Pointing
+   * this at a private directory keeps the two installs fully separate.
+   */
+  mcodeDataDir: '',
+  /**
+   * Hermes discovers free channels and hashed custom-provider keys on its own,
+   * so its catalogue is noisy. This shortlist (patterns, `*` allowed) narrows
+   * the dropdown to the channels this installation is meant to use.
+   */
+  hermesModels: [],
   /** Safety caps for one mcode run (`--timeout` / `--max-steps`); '' / 0 = off. */
   mcodeTimeout: '30m',
   mcodeMaxSteps: 100,
@@ -195,6 +218,17 @@ function ptySpecRaw(cli, config, session) {
   const base = { ...process.env }
   const vt = vectideKey()
   if (vt) base.VECTIDE_API_KEY = vt
+  // 模型中心：三条通道的 key 终端也要带上。各家的 provider 段写的是 `env_key`
+  // （codex: MINIMAX_GO_API_KEY / VECTIDE_API_KEY / TELEAI_API_KEY），只给对话
+  // 路径注入、不给 pty 注入时，终端能起来但一发消息就报
+  // `ERROR: Missing environment variable: MINIMAX_GO_API_KEY` —— 用户看到的就是
+  // 「模型有问题、没法对话」。值只在 DSH 凭据库里，这里按名字取。
+  if (HUB_CLIS.includes(cli)) {
+    for (const provider of hubProviders(config)) {
+      const value = credentialValue(provider.apiKeyEnv)
+      if (value) base[provider.apiKeyEnv] = value
+    }
+  }
   // Carrying the panel's session id into the TUI is what makes the terminal
   // pick up where the chat left off instead of starting a blank conversation.
   const resume = typeof session === 'string' && session.trim() ? session.trim() : ''
@@ -245,11 +279,22 @@ function ptySpecRaw(cli, config, session) {
   if (cli === 'mcode') {
     // Its own TUI; `--session <id>` opens an existing session instead of a new
     // one (same id the chat turns carry, so the terminal picks the thread up).
-    return {
-      file: config.mcodePath,
-      args: resume ? ['--session', resume] : [],
-      env: { ...base },
+    const env = { ...base }
+    // The terminal must live in the same data root as the chat turns; otherwise
+    // it would sign in / read config from the shared default directory.
+    const dataDir = typeof config.mcodeDataDir === 'string' ? config.mcodeDataDir.trim() : ''
+    if (dataDir) {
+      env.MINIMAX_DATA_DIR = dataDir
+      env.MAVIS_DATA_DIR = dataDir
     }
+    const resumeArgs = resume ? ['--session', resume] : []
+    // A configured entry may be the package's cli.js itself (private prefix
+    // install). ConPTY cannot host a script, and resolveShim finds no `.cmd`
+    // there, so hand it to the real node.exe — exactly like pi / openclaw.
+    if (/\.(c|m)?js$/i.test(String(config.mcodePath ?? ''))) {
+      return { file: nodeForPty(), args: [config.mcodePath, ...resumeArgs], env }
+    }
+    return { file: config.mcodePath, args: resumeArgs, env }
   }
   return null
 }
@@ -364,6 +409,42 @@ function vectideKey() {
     if (m && m[1].length > 10) return m[1]
   } catch { /* no store: fall through to the environment */ }
   return process.env.VECTIDE_API_KEY
+}
+
+/**
+ * TeleAI (Xing4.1) key: same store, same read rule as vectide's. The four CLIs
+ * that can reach it name it `TELEAI_API_KEY` in their own config (`{env:…}` in
+ * opencode, `$TELEAI_API_KEY` in pi, an env reference in openclaw, `env_key` in
+ * codex), so the panel only has to put it in the child's environment.
+ */
+function teleaiKey() {
+  try {
+    const raw = fs.readFileSync(path.join(os.homedir(), '.dsh', '.credentials.yaml'), 'utf8')
+    const m = raw.match(/^\s*TELEAI_API_KEY:\s*(\S+)\s*$/m)
+    if (m && m[1].length > 10) return m[1]
+  } catch { /* no store: fall through to the environment */ }
+  return process.env.TELEAI_API_KEY
+}
+
+/**
+ * Which provider a codex model belongs to, from the panel's own catalogue
+ * (`models.json` in CODEX_HOME). codex selects a provider globally, so a model
+ * that lives on a non-default provider needs `-c model_provider=…` alongside
+ * `-m`; entries may also say `web_search: "disabled"` for providers that reject
+ * codex's built-in search tool. No catalogue entry ⇒ no extra flags, which is
+ * exactly the old behaviour.
+ */
+function codexModelRoute(home, model) {
+  if (!home || !model) return null
+  try {
+    const json = JSON.parse(fs.readFileSync(path.join(home, 'models.json'), 'utf8'))
+    const entry = (json.models ?? []).find((item) => item && item.slug === model)
+    if (!entry || typeof entry.provider !== 'string' || !entry.provider) return null
+    return {
+      provider: entry.provider,
+      webSearch: typeof entry.web_search === 'string' ? entry.web_search : '',
+    }
+  } catch { return null }
 }
 
 /**
@@ -503,7 +584,9 @@ const BUSY_CLI = new Map()
  * takes the "it refused, start fresh" path in the chat route.
  */
 const MCODE_SESSION_CWD = new Map()
-const MCODE_STALE_SESSION = /Session workspace does not match --cwd|Session is archived|Sub-agent Sessions are internal/i
+/** codex 的每条会话是用哪条通道开的；换通道时不能 resume，只能新开。 */
+const CODEX_SESSION_PROVIDER = new Map()
+const MCODE_STALE_SESSION = /Session workspace does not match --cwd|Session is archived|Sub-agent Sessions are internal|Session not found/i
 /** mcode compares resolved paths, case-insensitively on Windows. */
 function samePath(left, right) {
   const a = path.resolve(String(left ?? ''))
@@ -961,7 +1044,7 @@ function friendlyCliFailure(text) {
     return 'openclaw 的数据目录正被另一个 openclaw 进程占着——它的状态库同一时间只允许一个进程用。多半是上一轮还没真正退出：等它结束再发，或到任务管理器里结束残留的 openclaw（DeepSeek Harness.exe）进程。'
   }
   if (MCODE_STALE_SESSION.test(raw)) {
-    return 'MiniMax Code 这条会话已经接不上了（工作目录换过，或它把这条会话归档了）。面板已清掉这条会话的记录，再发一次就会新开一条——面板里的历史都在。'
+    return 'MiniMax Code 这条会话已经接不上了（会话不存在、工作目录换过，或它把这条会话归档了）。面板已清掉这条会话的记录，再发一次就会新开一条——面板里的历史都在。'
   }
   return ''
 }
@@ -1297,6 +1380,25 @@ const CLAUDE_MODEL_KEYS = [
 
 /** Which model each CLI is actually configured to use, and what it could be set to. */
 export function cliModels(cli, options = {}) {
+  // 模型中心：除 mcode 外的六家，下拉只有同一份清单（见 model-hub.js）。
+  // 各家自己的探测结果不再出现在下拉里 —— 那些免费通道 / 哈希命名正是「乱」的来源。
+  if (HUB_CLIS.includes(cli)) {
+    const config = options.config ?? {}
+    const hub = hubOptions(config, cli)
+    if (hub.length > 0) {
+      const base = cliModelsLocal(cli, options)
+      // 这一家自己记着的默认模型可能不在模型中心里（比如 hermes 还停在
+      // `minimax-cn/MiniMax-M3.1-Flash-Preview`）。这时默认选清单第一项 ——
+      // 面板会因此总是把 `--model` 传下去，避免「不选模型」时那家自己的默认
+      // 已经失效（hermes 实测会报 Gateway starting: deadline）。
+      const current = base.current && hub.includes(base.current) ? base.current : hub[0]
+      return { ...base, current, options: hub, hub: true }
+    }
+  }
+  return cliModelsLocal(cli, options)
+}
+
+function cliModelsLocal(cli, options = {}) {
   if (cli === 'claude') {
     // Claude Code loads the project's .claude/settings.json on top of the user
     // one, so the project file is the truth. Reading only ~/.claude/settings.json
@@ -1346,6 +1448,16 @@ export function cliModels(cli, options = {}) {
   }
 }
 
+/** `provider/model` patterns: exact (case-insensitive) or with `*` wildcards. */
+function globMatch(pattern, name) {
+  const wanted = String(pattern ?? '').trim()
+  if (!wanted) return false
+  if (!wanted.includes('*')) return wanted.toLowerCase() === String(name).toLowerCase()
+  const rx = new RegExp(`^${wanted.split('*')
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 'i')
+  return rx.test(String(name))
+}
+
 /**
  * pi: the catalogue lives in the agent dir (`models.json` for custom providers,
  * `models-store.json` for the providers it discovered itself), and the chosen
@@ -1375,11 +1487,23 @@ function piModels(config) {
   }
   const settings = read(path.join(agentDir, 'settings.json'))
   const current = settings?.defaultModel ?? null
+  // `enabledModels` is pi's own shortlist (the `--models` scope it cycles
+  // through). When it is set, that is the list the user asked for — offering
+  // every provider the machine happens to know buries those three under a dozen
+  // near-duplicates. Patterns may contain `*`, exactly as pi accepts them.
+  const wanted = Array.isArray(settings?.enabledModels)
+    ? settings.enabledModels.filter((item) => typeof item === 'string' && item.trim())
+    : []
+  let options = [...new Set(names)]
+  if (wanted.length > 0) {
+    const matches = (name) => wanted.some((pattern) => globMatch(pattern, name))
+    options = options.filter(matches)
+  }
   return {
     cli: 'pi',
     current,
     source: path.join(agentDir, 'settings.json'),
-    options: [...new Set(names)],
+    options,
   }
 }
 
@@ -1443,22 +1567,73 @@ function hermesModels(config) {
   let model = null
   let provider = null
   try {
-    const text = fs.readFileSync(yamlFile, 'utf8')
-    model = text.match(/^\s{2}default:\s*(\S+)/m)?.[1] ?? null
-    provider = text.match(/^\s{2}provider:\s*(\S+)/m)?.[1] ?? null
+    const lines = fs.readFileSync(yamlFile, 'utf8').split('\n')
+    // Only the top-level `model:` block carries the active default — other
+    // blocks (providers, compaction, …) have their own `default:` / `provider:`
+    // keys, and picking the first match anywhere in the file reported a model
+    // from a completely different section.
+    const start = lines.findIndex((line) => /^model:\s*$/.test(line))
+    if (start >= 0) {
+      for (let i = start + 1; i < lines.length; i += 1) {
+        const line = lines[i]
+        if (/^\S/.test(line)) break
+        if (!model) model = line.match(/^\s+default:\s*(\S+)/)?.[1] ?? null
+        if (!provider) provider = line.match(/^\s+provider:\s*(\S+)/)?.[1] ?? null
+      }
+    }
   } catch { /* no config */ }
   const names = []
+  // Hermes' cache keys its custom providers as `custom:<base_url>#<config hash>`,
+  // but the CLI itself addresses them by the name under `providers:` in
+  // config.yaml — feeding it the cache key makes it resolve a provider called
+  // "custom" and fail with "resolved without credentials". Map url → name.
+  const urlToName = new Map()
+  try {
+    const lines = fs.readFileSync(yamlFile, 'utf8').split('\n')
+    const start = lines.findIndex((line) => /^providers:\s*$/.test(line))
+    if (start >= 0) {
+      let current = null
+      for (let i = start + 1; i < lines.length; i += 1) {
+        const line = lines[i]
+        if (/^\S/.test(line)) break
+        const name = line.match(/^ {2}([^\s:#]+):\s*$/)?.[1]
+        if (name) { current = name; continue }
+        const url = line.match(/^ {4}base_url:\s*(\S+)/)?.[1]
+        if (url && current) urlToName.set(url.replace(/\/+$/, ''), current)
+      }
+    }
+  } catch { /* no config */ }
+  const realProvider = (key) => {
+    const match = /^custom:(https?:\/\/[^#]+)(?:#.*)?$/.exec(key)
+    if (!match) return key
+    const name = urlToName.get(match[1].replace(/\/+$/, ''))
+    return name ?? key
+  }
   try {
     const cache = JSON.parse(fs.readFileSync(path.join(root, 'provider_models_cache.json'), 'utf8'))
     for (const [name, def] of Object.entries(cache ?? {})) {
-      for (const id of def?.models ?? []) if (typeof id === 'string') names.push(`${name}/${id}`)
+      const provider = realProvider(name)
+      for (const id of def?.models ?? []) if (typeof id === 'string') names.push(`${provider}/${id}`)
     }
   } catch { /* no cache */ }
+  // Hermes discovers a lot on its own (free channels included), and its cache
+  // keys for custom providers carry a URL and a config hash. `hermesModels`
+  // narrows the list to the channels this installation is actually supposed to
+  // use; patterns may contain `*`, so `*/deepseek-v4.1-flash-1017` matches the
+  // hashed custom-provider key without hard-coding the hash.
+  const wanted = Array.isArray(config?.hermesModels)
+    ? config.hermesModels.filter((item) => typeof item === 'string' && item.trim())
+    : []
+  let options = [...new Set(names)]
+  if (wanted.length > 0) {
+    const matches = (name) => wanted.some((pattern) => globMatch(pattern, name))
+    options = options.filter(matches)
+  }
   return {
     cli: 'hermes',
     current: model ? `${provider ?? ''}/${model}`.replace(/^\//, '') : null,
     source: yamlFile,
-    options: [...new Set(names)],
+    options,
   }
 }
 
@@ -1875,6 +2050,15 @@ export function apply(ctx, rawConfig = {}) {
       // can take a minute: without this the browser sees no headers at all until
       // the answer arrives, and aborts the request first.
       res.write(': open\n\n')
+      // ★ 长任务期间是「静默」的：CLI 可能在一个工具调用里待上十几分钟。
+      // 实测（2026-12-08）一条 SSE 连续 305 秒没有数据就被切断（客户端报
+      // `network error` / `TypeError: terminated`），长任务因此必错。所以每 15 秒
+      // 补一个注释帧（`:` 开头，客户端会跳过），连接永远不会「闲」到被掐。
+      const ping = setInterval(() => {
+        try { res.write(': ping\n\n') } catch { /* client gone */ }
+      }, 15000)
+      const stopPing = () => clearInterval(ping)
+      res.on('close', stopPing)
 
       // One run per CLI at a time: a second process collides with the first
       // (codex locks its thread store, openclaw locks its state database) and
@@ -1921,6 +2105,16 @@ export function apply(ctx, rawConfig = {}) {
       // instead of answering, and a "hi" takes minutes. A fresh session id per
       // panel thread keeps turns cheap and threads independent.
       const sessionId = requestedSession ?? (cli === 'openclaw' ? randomUUID() : undefined)
+      // ★ pi：会话 id 由面板保证。pi 的 `--mode rpc` 事件流**不报 session id**
+      // （官方 docs/json.md 的事件表里没有 session），而 `--session-id` 的语义是
+      // 「有就续、没有就建」。所以这里没有 id 就自己生成一个并**立刻告诉前端**，
+      // 前端把它存进线程 ⇒ 之后的对话轮次和终端页签都指向同一个 pi 会话（在此之前
+      // 每一轮都是新会话，终端还另开一个空会话，两边各说各话）。
+      let piSession = sessionId
+      if (cli === 'pi' && !piSession) {
+        piSession = randomUUID()
+        send({ kind: 'session', id: piSession })
+      }
       // mcode refuses to resume a session under a different `--cwd` and refuses
       // an archived one; both fail the turn at invocation, before any work. The
       // panel knows which directory each mcode session was born in, so when that
@@ -1945,10 +2139,45 @@ export function apply(ctx, rawConfig = {}) {
       // the flag of THIS run — the panel never writes mcode's own config.
       const modelValue = cli === 'mcode' && model && !model.includes('/') ? `minimax/${model}` : model
       const modelArgs = model ? [modelFlag, modelValue] : []
+      // codex refuses to resume a thread under a different provider
+      // ("Cannot change this thread's model provider from X to Y on resume"), so
+      // remember which provider each codex thread was started with: when the user
+      // picks a model from another channel, start a fresh thread instead of dying.
+      let codexSession = sessionId
+      let codexFreshNote = ''
+      if (cli === 'codex' && codexSession && model) {
+        const wanted = hubProviderOf(config, model)?.key ?? ''
+        const known = CODEX_SESSION_PROVIDER.get(codexSession)
+        if (known && wanted && known !== wanted) {
+          CODEX_SESSION_PROVIDER.delete(codexSession)
+          codexSession = undefined
+          codexFreshNote = '这个对话原来用的是另一个通道，codex 不让在中途换——已新开一条会话继续（面板里的记录都在）。'
+          send({ kind: 'session', id: '' })
+        }
+      }
       // Pi has both a global and a China MiniMax provider; a global key would be
       // picked first and rejected, so pin an explicit provider/model unless the
       // user chose one. DeepSeek on vectide is the primary; MiniMax is the spare.
       if (cli === 'pi' && !model) modelArgs.push('--model', 'vectide/deepseek-v4.1-flash-1017')
+      // codex picks its provider globally in config.toml, so a model that lives
+      // on another provider needs the provider named on the command line; the
+      // catalogue says which, and whether that provider chokes on the built-in
+      // web_search tool (TeleAI rejects the whole request when it is offered).
+      if (cli === 'codex' && model) {
+        // 模型中心优先：它知道每个模型属于哪条通道，也记得 TeleAI 不认 codex
+        // 自带的 web_search 工具（整轮 400）；没有登记时才回落到面板自己的目录。
+        const hubProvider = hubProviderOf(config, model)
+        if (hubProvider) {
+          modelArgs.push('-c', `model_provider="${hubProvider.key}"`)
+          if (hubProvider.key === 'teleai') modelArgs.push('-c', 'web_search="disabled"')
+        } else {
+          const route = codexModelRoute(codexHome(config.codexPath), model)
+          if (route) {
+            modelArgs.push('-c', `model_provider="${route.provider}"`)
+            if (route.webSearch) modelArgs.push('-c', `web_search="${route.webSearch}"`)
+          }
+        }
+      }
       // How much the CLI may do without asking. For claude the default mode now
       // reaches the panel's approval card (see approvalMcpSetup): it asks, the
       // human clicks, the parked tool call resumes. The deny list still wins
@@ -2044,7 +2273,7 @@ export function apply(ctx, rawConfig = {}) {
       // rpc mode, not json: it reads JSONL commands from stdin, which is the only
       // shape that accepts a "steer" while a turn is running. The event stream on
       // stdout is the same session-event format the json parser already handles.
-      const piArgs = ['--mode', 'rpc', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--session-id', sessionId] : [])]
+      const piArgs = ['--mode', 'rpc', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(piSession ? ['--session-id', piSession] : [])]
       // OpenClaw: one agent turn through the standing gateway (it owns the
       // state database, answers in seconds); --local is only the fallback when
       // the daemon is not up.
@@ -2107,8 +2336,8 @@ export function apply(ctx, rawConfig = {}) {
             ? mcodeArgs
             : cli === 'claude'
           ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--resume', sessionId] : [])]
-          : sessionId
-            ? ['exec', 'resume', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', sessionId, '-']
+          : codexSession
+            ? ['exec', 'resume', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', codexSession, '-']
             // `--trust` is needed: without it codex refuses the project's own
             // config and every shell/MCP tool is blocked ("Untrusted project-local
             // configuration is disabled").
@@ -2147,7 +2376,47 @@ export function apply(ctx, rawConfig = {}) {
         // pi reads its provider key from the environment (`$VECTIDE_API_KEY`
         // interpolation in ~/.pi/agent/models.json); codex needs it for the
         // vectide provider block. Claude Code gets its key from settings.json.
-        if (cli === 'codex' || cli === 'pi' || cli === 'opencode') env.VECTIDE_API_KEY = vtKey
+        if (cli === 'codex' || cli === 'pi' || cli === 'opencode' || cli === 'hermes') env.VECTIDE_API_KEY = vtKey
+      }
+      // Same idea for TeleAI: four CLIs reference TELEAI_API_KEY by name in their
+      // own config, so the panel only supplies the value.
+      const tlKey = teleaiKey()
+      if (tlKey
+        && (cli === 'codex' || cli === 'pi' || cli === 'opencode' || cli === 'openclaw')) {
+        env.TELEAI_API_KEY = tlKey
+      }
+      // 模型中心：三条通道的 key 统一注入（值只存在 DSH 凭据库一处，这里只按
+      // 配置里的名字去取），六家一视同仁 —— 换 key 只改凭据库，不必逐家动配置。
+      if (HUB_CLIS.includes(cli)) {
+        for (const provider of hubProviders(config)) {
+          const value = credentialValue(provider.apiKeyEnv)
+          if (value) env[provider.apiKeyEnv] = value
+        }
+      }
+      // claude 只能有一个通道在生效，而且它的 settings.json 会盖过环境变量，
+      // 所以这里**把选中的通道 + 模型写进它自己的配置**再起进程 —— 换模型等于
+      // 让它自己的配置跟着变（写前备份，其它键原样保留）。
+      if (cli === 'claude') {
+        const picked = hubProviderOf(config, model)
+        if (picked) {
+          const bare = model.includes('/') ? model.split('/').pop() : model
+          try {
+            applyClaude(hubProviders(config), config, picked.key, bare || picked.models[0])
+          } catch (error) {
+            log(`claude 模型写入失败：${String(error?.message ?? error)}`)
+          }
+        }
+      }
+
+      // mcode's private data root. Unset = its default (`~/.minimax`), which the
+      // desktop app shares; when the user wants the two kept apart they point
+      // this at a directory of their own and every panel run stays inside it.
+      if (cli === 'mcode') {
+        const dataDir = typeof config.mcodeDataDir === 'string' ? config.mcodeDataDir.trim() : ''
+        if (dataDir) {
+          env.MINIMAX_DATA_DIR = dataDir
+          env.MAVIS_DATA_DIR = dataDir
+        }
       }
 
       log(`chat ${cli}${sessionId ? ' (resume)' : ''} in ${cwd}${cli === 'openclaw' ? ` via ${exe}` : ''}`)
@@ -2168,7 +2437,16 @@ export function apply(ctx, rawConfig = {}) {
       // `mcode exec` fails under Electron-as-node and succeeds under a real
       // node.exe. So its JavaScript entry runs under the real node.exe the
       // terminal tab already uses (PATH first, never a hard-coded machine path).
-      const mcodeEntry = cli === 'mcode' && shimIsScript ? shimTarget : ''
+      // A configured `mcodePath` may point straight at the package's cli.js
+      // instead of the npm shim — that is the only sensible value once the CLI
+      // is installed into a private npm prefix, and there is no `.cmd` for
+      // discover.js to unpack. Spawning a .js path directly makes Windows throw
+      // and kills the SSE connection, so treat it exactly like a shim-unpacked
+      // script: run it with the real node.exe.
+      const directScript = cli === 'mcode' && /\.(c|m)?js$/i.test(exe) && fs.existsSync(exe)
+      const mcodeEntry = cli === 'mcode'
+        ? (shimIsScript ? shimTarget : (directScript ? exe : ''))
+        : ''
       const mcodeRunnable = Boolean(mcodeEntry)
       const spawnExe = mcodeRunnable ? nodeForPty() : nodeRunnable ? process.execPath : (shimTarget || exe)
       const spawnArgs = piRunnable ? [piEntry, ...args]
@@ -2276,6 +2554,8 @@ export function apply(ctx, rawConfig = {}) {
         if (!value || value === lastSession) return
         lastSession = value
         if (cli === 'mcode') rememberMcodeSession(value, cwd)
+        // 记住 codex 这条会话开在哪条通道上（换通道时不能 resume）。
+        if (cli === 'codex') CODEX_SESSION_PROVIDER.set(value, hubProviderOf(config, model)?.key ?? '')
         send({ kind: 'session', id: value })
       }
       let idleTimer
@@ -2625,8 +2905,21 @@ export function apply(ctx, rawConfig = {}) {
       req.on('close', () => {
         disarmIdle()
         cleanupImages()
+        // ★ 浏览器走了 ≠ 这一轮失败了。CLI 只要还活着就说明它还在工作（可能正
+        // 跑一条半小时的命令），这时把它杀掉等于把这一轮白干。所以这里**不杀**：
+        // 让它干完，输出没人接就是了 —— 它的文件改动、它自己的会话记录都会落地。
+        // 真正的「停止」有两条明确的路：面板的停止按钮（POST /stop）和插件卸载。
+        // 这里只留一个只针对「没人看」的兜底上限，防止永久僵尸。
+        if (child.exitCode === null && !child.killed) {
+          const capMs = Number(config.orphanCapMs) > 0 ? Number(config.orphanCapMs) : 2 * 60 * 60_000
+          const capTimer = setTimeout(() => {
+            try { killTree(child) } catch { /* gone */ }
+          }, capMs)
+          if (typeof capTimer.unref === 'function') capTimer.unref()
+          log(`chat ${cli}: 浏览器断开但 CLI 还在跑，让它跑完（上限 ${Math.round(capMs / 60000)} 分钟）`)
+          return
+        }
         release()
-        killTree(child)
       })
     },
   }), 'ai-panel: chat route')
@@ -3127,7 +3420,15 @@ const TERM_GEOM = { value: null, recent: [] }
       res.statusCode = 200
       res.setHeader('content-type', 'application/json; charset=utf-8')
       try {
-        res.end(JSON.stringify({ ok: true, ...cliModels(cli, { codexPath: config.codexPath, cwd, config }) }))
+        // 面板刷新过之后会忘记「这一轮还在跑」。把它一并带出去，前端据此把
+        // 发送键变回「停止」——否则没人看得见的孤儿进程就只能等它自己结束。
+        const child = BUSY_CLI.get(cli)
+        const alive = Boolean(child) && child.exitCode === null && !child.killed && processAlive(child.pid)
+        if (!alive && child) BUSY_CLI.delete(cli)
+        const running = alive
+          ? { running: true, seconds: Math.round((Date.now() - (child.panelStartedAt ?? Date.now())) / 1000) }
+          : { running: false, seconds: 0 }
+        res.end(JSON.stringify({ ok: true, running, ...cliModels(cli, { codexPath: config.codexPath, cwd, config }) }))
       } catch (error) {
         res.end(JSON.stringify({ ok: false, error: error.message }))
       }
@@ -3326,6 +3627,39 @@ const TERM_GEOM = { value: null, recent: [] }
     },
   }), 'ai-panel: steer route')
 
+  /**
+   * POST /dsh-ai-panel/stop  { cli } — 面板的「停止」按钮。
+   * 断开连接不再等于停止（那是浏览器刷新/网络抖动），所以停止必须是一条明确的
+   * 请求：只有它才真的杀进程。
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/stop',
+    handler: async (req, res) => {
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      if (req.method !== 'POST') {
+        res.statusCode = 405
+        res.end(JSON.stringify({ ok: false, error: 'POST only' }))
+        return
+      }
+      let body
+      try { body = await readBody(req, 64 * 1024) } catch (error) {
+        res.statusCode = 400
+        res.end(JSON.stringify({ ok: false, error: error.message }))
+        return
+      }
+      const cli = body.cli
+      const child = BUSY_CLI.get(cli)
+      if (!child || child.exitCode !== null || child.killed) {
+        res.end(JSON.stringify({ ok: true, running: false }))
+        return
+      }
+      killTree(child)
+      log(`chat ${cli}: 用户点了停止`)
+      res.end(JSON.stringify({ ok: true, running: false }))
+    },
+  }), 'ai-panel: stop route')
+
   // GET /dsh-ai-panel/session?cli=claude&id=... -> that session's transcript
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
@@ -3421,6 +3755,13 @@ const TERM_GEOM = { value: null, recent: [] }
         'x-accel-buffering': 'no',
       })
       res.write(': open\n\n')
+      // 终端也会长时间没有新画面（等一个慢命令），同样会被 300 秒的空闲切断 ——
+      // 补注释帧，连接就不会被闲置掐断。
+      const ping = setInterval(() => {
+        try { res.write(': ping\n\n') } catch { /* client gone */ }
+      }, 15000)
+      const stopPing = () => clearInterval(ping)
+      res.on('close', stopPing)
       const frame = (payload) => {
         try { res.write(`data: ${JSON.stringify(payload)}\n\n`) } catch { /* client gone */ }
       }
@@ -3444,10 +3785,12 @@ const TERM_GEOM = { value: null, recent: [] }
       })
       child.onExit(({ exitCode }) => {
         // A resume id the CLI has never heard of makes it print an error and
-        // exit non-zero almost immediately. Rather than leave the user staring
-        // at a dead pane, fall back once to a fresh session and say so.
+        // exit almost immediately — mcode even exits 0 after printing
+        // "Session not found", so the exit code alone cannot be trusted.
+        // Rather than leave the user staring at a dead pane, fall back once to
+        // a fresh session and say so.
         const diedYoung = Date.now() - spawnStartedAt < 15000
-        if (sessionArg && !fellBack && !closedByClient && diedYoung && exitCode !== 0) {
+        if (sessionArg && !fellBack && !closedByClient && diedYoung) {
           fellBack = true
           frame({ id, kind: 'info', text: `会话 ${sessionArg} 打不开，已改为新会话` })
           const fresh = ptySpec(cli, config, '')

@@ -151,6 +151,20 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 - 对话正文按内容缓存成 DOM（`renderMarkdownCached`），只有还在流式输出的最后一条才每块重解析。
 - 代价：超过 200 条的旧消息会被裁掉（会话保留在各家 CLI 自己的历史里，可续接）。
 
+## 加一个新模型（以 TeleAI 的 Xing4.1 为例）
+
+面板本身不存模型清单，**模型来自各家 CLI 自己的配置**；面板只负责把 key 送进子进程、把选中的模型填进命令行。所以「加一个模型」= 在那一家的配置里加一个 provider，面板这边**一行都不用改** —— 除了 codex 这一类「provider 是全局设置」的。
+
+1. **key 只存一处**：写进 DSH 凭据库 `~/.dsh/.credentials.yaml` 的 `TELEAI_API_KEY`（写前备份）。面板读它、作为环境变量交给子进程，**不写任何一家的密钥文件，也不回显**。
+2. **各家配置引用这个环境变量**（都不含明文 key）：
+   - opencode `~/.config/opencode/opencode.jsonc`：`provider.teleai`（npm 用 `@ai-sdk/openai-compatible`，`options.baseURL` 指端点，`options.apiKey` 写 opencode 的环境变量占位语法，指向 `TELEAI_API_KEY`），`models` 里列 `xing4.1-preview`。
+   - pi `~/.pi/agent/models.json`：`providers.teleai`（`baseUrl` + `api: "openai-completions"`，`apiKey` 用 pi 的美元符环境变量占位语法，指向 `TELEAI_API_KEY`，`models` 里列同一模型）。
+   - openclaw `~/.openclaw/openclaw.json`：`models.providers.teleai`（`baseUrl` + `api: "openai-completions"`，`apiKey` 用它的环境变量引用对象，`source` 为 `env`、`id` 为 `TELEAI_API_KEY`，`models` 里列同一模型）。★ 它的网关**在启动时**读 `~/.openclaw/.env`，所以新加的 key 要**重启一次网关**（`openclaw gateway restart`）才生效。
+   - codex `~/.codex/config.toml`：只加一段 `[model_providers.teleai]`（`base_url` / `env_key` / `wire_api = "responses"`），**不动 `model` / `model_provider`**，codex 的默认模型不变。
+3. **codex 要多两件事**（面板已做）：它选 provider 是**全局**的，所以面板会按 `~/.codex/models.json` 里每个模型的 `provider` 字段补 `-c model_provider="teleai"`；TeleAI 不接受 codex 自带的 `web_search` 工具（整个请求 400），条目里写 `web_search: "disabled"`，面板就再补 `-c web_search="disabled"`。没有登记的模型 → 不加任何旗标（旧行为不变）。
+4. 验证（都是真跑一轮、不是看配置）：`codex exec`、`node <pi 入口> -p "…" --model teleai/xing4.1-preview`、`opencode run -m teleai/xing4.1-preview`、`openclaw agent --json -m "…" --model teleai/xing4.1-preview`。四个都回 `OK` 才算配上。
+5. **pi 的模型清单只显示它自己的白名单**：`settings.json` 里的 `enabledModels`（pi 的 `--models` 作用域，允许 `*` 通配）一设，面板的下拉就只列这几项 —— 机器上认识十几个 provider / 型号时，这是唯一能让选择器保持干净的地方。面板把 `provider/id` 与白名单逐项比对（大小写不敏感、支持 `*`），**没设白名单时行为不变**（列出全部）。
+
 ## 版本口径
 
 包版本 = `1.NN.0`，其中 `NN` 跟 UI 迭代号（面板表头的 `vNN`）走。补丁位留给不涉及 UI 的小修。
