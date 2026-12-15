@@ -1357,6 +1357,60 @@ export function codexHome(codexPath) {
   return fallback ?? candidates[candidates.length - 1]
 }
 
+/**
+ * 这条 codex 会话当初是开在哪条通道上的（`minimax-cn` / `vectide` / `teleai`）。
+ *
+ * ★ 2026-12-16 实测报错：`thread/resume failed: Cannot change this thread's model
+ *   provider from "minimax-cn" to "vectide" on resume`。面板原来的 `CODEX_SESSION_PROVIDER`
+ *   只是**内存里**的 Map —— DSH 一重启就空了，于是它以为「不知道通道」就直接 resume，
+ *   codex 拒绝，整轮 exit 1。codex 自己的会话文件首行 `session_meta` 里就写着
+ *   `model_provider`，所以这里以它为准（读不到才返回空串，退回旧行为）。
+ */
+const CODEX_ROLLOUT_PROVIDER = new Map()
+export function codexSessionProvider(home, sessionId) {
+  const id = String(sessionId ?? '').trim()
+  if (!id || !home) return ''
+  const cached = CODEX_ROLLOUT_PROVIDER.get(id)
+  if (cached !== undefined) return cached
+  let found = ''
+  const walk = (dir) => {
+    let entries
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return false }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) { if (walk(full)) return true; continue }
+      if (!entry.name.startsWith('rollout-') || !entry.name.includes(id)) continue
+      try {
+        const head = fs.readFileSync(full, 'utf8').split('\n', 1)[0]
+        const provider = JSON.parse(head)?.payload?.model_provider
+        if (typeof provider === 'string' && provider) { found = provider; return true }
+      } catch { /* unreadable rollout: keep looking */ }
+    }
+    return false
+  }
+  walk(path.join(home, 'sessions'))
+  CODEX_ROLLOUT_PROVIDER.set(id, found)
+  return found
+}
+
+/** codex 现在的默认通道（`config.toml` 顶层 `model_provider`）。 */
+function codexConfigProvider(home) {
+  if (!home) return ''
+  try {
+    const text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
+    return /^\s*model_provider\s*=\s*"([^"]*)"/m.exec(text)?.[1] ?? ''
+  } catch { return '' }
+}
+
+/** codex 用户级 `config.toml` 顶层的当前模型（`model=`）。 */
+function codexConfigModel(home) {
+  if (!home) return ''
+  try {
+    const text = fs.readFileSync(path.join(home, 'config.toml'), 'utf8')
+    return /^\s*model\s*=\s*"([^"]*)"/m.exec(text)?.[1] ?? ''
+  } catch { return '' }
+}
+
 /** Settings files Claude Code reads, highest priority first (project beats user). */
 function claudeSettingsFiles(cwd) {
   const files = []
@@ -1668,6 +1722,22 @@ export function setCliModel(cli, model, options = {}) {
   if (cli === 'claude') {
     // Write into the file Claude Code actually reads first: the project's
     // settings.json when it exists, otherwise the user-level one.
+    //
+    // ★ 只写 ANTHROPIC_MODEL 会留下「地址是 A 家、模型名是 B 家」的组合（2026-12-16
+    //   实测：项目级那份 base=TeleAI 而 model=deepseek-v4.1-flash-1017，claude 对不上）。
+    //   模型登记在模型中心里时，连地址与凭据一起换成它所属那家 —— 走 applyClaude，
+    //   与发每一轮之前的那次写入是同一段代码，不会再出现两份口径。
+    const hubChoice = hubProviderOf(options.config ?? {}, model)
+    if (hubChoice) {
+      const applied = applyClaude(hubProviders(options.config ?? {}), options.config ?? {}, hubChoice.key, model)
+      if (applied?.files?.length) {
+        return {
+          file: applied.files.map((item) => item.file).join('; '),
+          key: 'env.ANTHROPIC_BASE_URL + env.ANTHROPIC_MODEL',
+          provider: hubChoice.key,
+        }
+      }
+    }
     const files = claudeSettingsFiles(options.cwd)
     const file = files.find((candidate) => fs.existsSync(candidate)) ?? files[files.length - 1]
     let parsed = {}
@@ -1684,13 +1754,28 @@ export function setCliModel(cli, model, options = {}) {
   const file = path.join(codexHome(options.codexPath), 'config.toml')
   let text = ''
   try { text = fs.readFileSync(file, 'utf8') } catch { text = '' }
-  const line = `model = "${String(model).replace(/"/g, '\\"')}"`
-  const next = /^\s*model\s*=\s*".*"\s*$/m.test(text)
-    ? text.replace(/^\s*model\s*=\s*".*"\s*$/m, line)
-    : `${line}\n${text}`
+  const escaped = String(model).replace(/"/g, '\\"')
+  let next = /^\s*model\s*=\s*".*"\s*$/m.test(text)
+    ? text.replace(/^\s*model\s*=\s*".*"\s*$/m, `model = "${escaped}"`)
+    : `model = "${escaped}"\n${text}`
+  // ★ 只写 model 是不够的（2026-12-16 用户报「codex 设了 deepseek 却一直用 minimax」）：
+  //   codex 连哪家由顶层 `model_provider` 决定，`model` 只是模型名。两者不一致时
+  //   它会把 DeepSeek 的模型名发到 MiniMax 的端点上 —— 看着像「设置没生效」。
+  //   所以凡模型登记在模型中心里，就把它所属通道一并写进去。
+  const provider = hubProviderOf(options.config ?? {}, model)
+  if (provider) {
+    const providerLine = `model_provider = "${provider.key}"`
+    next = /^\s*model_provider\s*=\s*".*"\s*$/m.test(next)
+      ? next.replace(/^\s*model_provider\s*=\s*".*"\s*$/m, providerLine)
+      : `${providerLine}\n${next}`
+    // TeleAI 认不出 codex 自带的 web_search 工具，整轮 400；落到配置里才和对话路径一致。
+    if (provider.key === 'teleai' && !/^\s*web_search\s*=/m.test(next)) {
+      next = next.replace(/^model_provider\s*=.*$/m, (line) => `${line}\nweb_search = "disabled"`)
+    }
+  }
   if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak-${stamp}`)
   fs.writeFileSync(file, next, 'utf8')
-  return { file, key: 'model' }
+  return { file, key: provider ? 'model + model_provider' : 'model', provider: provider?.key ?? null }
 }
 
 /** List stored Claude Code sessions for one working directory, newest first. */
@@ -2130,7 +2215,14 @@ export function apply(ctx, rawConfig = {}) {
       }
       // Optional per-send model override; empty keeps the CLI's own default.
       // claude documents only the long flag, codex documents -m/--model.
-      const model = typeof body.model === 'string' ? body.model.trim().slice(0, 120) : ''
+      let model = typeof body.model === 'string' ? body.model.trim().slice(0, 120) : ''
+      // ★ codex 特例（2026-12-16 实测「exit 1 / recorded with deepseek but resuming with
+      //   MiniMax-M3.1-Flash」）：codex 工作目录里可能有一份**项目级** `.codex/config.toml`
+      //   钉着旧 `model`（如 MiniMax-M3.1-Flash），而 `model_provider` 只能在用户级设。
+      //   若本轮不显式传 `-m`，codex 就用「项目 model + 用户 provider」——两者不同家
+      //   （MiniMax 模型发到 vectide）直接 exit 1。所以 codex 没选模型时，回落到用户级
+      //   config.toml 的当前 model，保证 `-m` 与 `-c model_provider` 始终同家、且压过项目级旧值。
+      if (cli === 'codex' && !model) model = codexConfigModel(codexHome(config.codexPath))
       // pi only documents the long flag: `-m` makes it exit 1 with no output
       // (verified 2026-11-28), so it must not share codex's short form.
       const modelFlag = (cli === 'claude' || cli === 'openclaw' || cli === 'pi' || cli === 'mcode') ? '--model' : '-m'
@@ -2143,15 +2235,23 @@ export function apply(ctx, rawConfig = {}) {
       // ("Cannot change this thread's model provider from X to Y on resume"), so
       // remember which provider each codex thread was started with: when the user
       // picks a model from another channel, start a fresh thread instead of dying.
+      //
+      // ★ 2026-12-16：内存里那份 Map 一重启就空 ⇒ 之前只能「不知道就 resume」，
+      //   于是重启后第一次发消息必然撞上面那句报错。现在内存里没有时，去 codex
+      //   自己的 rollout 里读（`codexSessionProvider`），并把结果补写回 Map。
       let codexSession = sessionId
       let codexFreshNote = ''
-      if (cli === 'codex' && codexSession && model) {
-        const wanted = hubProviderOf(config, model)?.key ?? ''
+      if (cli === 'codex' && codexSession) {
+        const home = codexHome(config.codexPath)
+        // 这一轮要用哪条通道：选了模型就跟模型走，没选就看 config.toml 现在写着谁。
+        const wanted = model ? (hubProviderOf(config, model)?.key ?? '') : codexConfigProvider(home)
         const known = CODEX_SESSION_PROVIDER.get(codexSession)
+          || codexSessionProvider(home, codexSession)
+        if (known) CODEX_SESSION_PROVIDER.set(codexSession, known)
         if (known && wanted && known !== wanted) {
           CODEX_SESSION_PROVIDER.delete(codexSession)
           codexSession = undefined
-          codexFreshNote = '这个对话原来用的是另一个通道，codex 不让在中途换——已新开一条会话继续（面板里的记录都在）。'
+          codexFreshNote = `这个对话原来走的是 ${known}，这轮要换到 ${wanted}；codex 不让在中途换通道，已新开一条会话继续（面板里的记录都在）。`
           send({ kind: 'session', id: '' })
         }
       }
@@ -2466,6 +2566,9 @@ export function apply(ctx, rawConfig = {}) {
       const opencodeStdin = cli === 'opencode'
       const mcodeStdin = cli === 'mcode'
       if (mcodeFreshNote) send({ kind: 'notice', text: mcodeFreshNote })
+      // ★ 这条提示以前只赋值从未发送（2026-12-16 发现的存量 bug）：换通道自动新开
+      //   会话时用户看不到原因，只觉得「怎么突然失忆了」。现在照 mcode 的样子发出去。
+      if (codexFreshNote) send({ kind: 'notice', text: codexFreshNote })
       const child = spawn(spawnExe, spawnArgs, {
         cwd, env: spawnEnv, windowsHide: true,
         stdio: [claudeInput || codexStdin || opencodeStdin || mcodeStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],

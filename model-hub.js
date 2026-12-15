@@ -268,15 +268,21 @@ function syncCodex(hub, config) {
       .join('\n')
     // 顶层的 `model_provider` 指向的是我们刚删掉的那张表（本机原来是 `minimax`），
     // 不改它 codex 连启动都过不去：`Error loading configuration: Model provider
-    // `minimax` not found`。指到模型中心的第一条，`model` 也跟着换成它的第一个模型。
-    const hubKeys = hub.map((item) => item.key)
-    const first = hub[0]
-    body = body.replace(/^(model_provider\s*=\s*")([^"]*)(")/m, (whole, head, name, tail) => (
-      hubKeys.includes(name) ? whole : `${head}${first?.key ?? name}${tail}`
-    ))
-    if (first) {
+    // `minimax` not found`。
+    //
+    // ★ 2026-12-16：这里原来一律按「模型中心第一条通道」对齐 —— 于是用户在 vectide
+    //   上选的 deepseek 被静默改回 MiniMax-M4，表现就是「设了 deepseek 一直用 minimax」。
+    //   现在改成：**先看当前模型属于哪条通道，再让 provider 跟着模型走**；只有模型
+    //   完全不在清单里时才回落到第一条通道。
+    const currentModel = /^model\s*=\s*"([^"]*)"/m.exec(body)?.[1] ?? ''
+    const owner = hub.find((item) => item.models.includes(currentModel)) ?? hub[0]
+    if (owner) {
+      body = body.replace(/^(model_provider\s*=\s*")([^"]*)(")/m, (whole, head, name, tail) => (
+        name === owner.key ? whole : `${head}${owner.key}${tail}`
+      ))
+      const nextModel = owner.models.includes(currentModel) ? currentModel : owner.models[0]
       body = body.replace(/^(model\s*=\s*")([^"]*)(")/m, (whole, head, name, tail) => (
-        first.models.includes(name) ? whole : `${head}${first.models[0]}${tail}`
+        name === nextModel ? whole : `${head}${nextModel}${tail}`
       ))
     }
     for (const provider of hub) {
