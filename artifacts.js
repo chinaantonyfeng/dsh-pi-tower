@@ -182,6 +182,32 @@ export function isDeniedSegment(segment) {
   return DENIED_SEGMENTS.has(segment.toLowerCase())
 }
 
+/**
+ * 噪音过滤（2026-12-17）：给「给人看的产物」用 —— 产物抽屉的列表（makeListHandler）和
+ * 「本轮产物」（index.js 的 collectTurnArtifacts）共用同一口径。只影响「列出来」，
+ * 不影响按路径直接读 / 预览：回答里自己写出路径的文件照样能点开。
+ * 背景：codex 在小说项目里跑一轮，追踪底账、角色状态卡、写手提示词（.story/work/…/writer_prompt.md）
+ * 全被当成「产物」列出来，用户完全看不懂。内部工作文件不是交付物。
+ */
+const NOISE_ARTIFACT_DIRS = new Set([
+  'node_modules', '.git', '.hg', '.svn', '.venv', 'venv', '__pycache__', '.next', '.nuxt',
+  '.cache', '.pnpm-store', '.npm', '.yarn', 'dist', 'build', 'coverage', '.idea', '.vscode', 'tmp',
+  'logs', 'log', 'cache', 'state', 'states', 'sessions', 'session', 'history', 'backups', 'backup',
+  'tracking', '.story', '追踪', '追蹤',
+])
+/** 隐藏目录 / 状态账本 / 依赖构建 / 会话日志之类的目录不算产物目录。 */
+export function isNoiseArtifactDir(name) {
+  if (typeof name !== 'string' || !name) return true
+  return name.startsWith('.') || NOISE_ARTIFACT_DIRS.has(name.toLowerCase())
+}
+const NOISE_ARTIFACT_NAME = /^(?:tracking\b|_?tracking[-_]|writer_prompt\b|prompt[-_]|\.)/i
+const NOISE_ARTIFACT_EXT = /\.(?:bak|tmp|temp|log|lock|swp|swo|orig|rej)$/i
+/** 隐藏文件、追踪底账、写手/提示词文件、备份 / 临时 / 日志类文件不算产物。 */
+export function isNoiseArtifactFile(name) {
+  if (typeof name !== 'string' || !name) return true
+  return NOISE_ARTIFACT_NAME.test(name) || NOISE_ARTIFACT_EXT.test(name) || /\.bak[-.]/i.test(name)
+}
+
 /** 把一个路径拆成段（两种分隔符都算），丢掉空段。 */
 function segmentsOf(target) {
   return String(target).split(/[\\/]+/).filter((segment) => segment.length > 0)
@@ -665,11 +691,12 @@ export function makeListHandler({ getRoots } = {}) {
         visited += 1
         const full = path.join(dir, entry.name)
         if (entry.isDirectory()) {
-          if (!isDeniedSegment(entry.name)) walk(full, depth + 1)
+          if (!isDeniedSegment(entry.name) && !isNoiseArtifactDir(entry.name)) walk(full, depth + 1)
           continue
         }
         if (!entry.isFile()) continue // 符号链接 / 管道 / 套接字：一律不收
         if (isDeniedName(entry.name)) continue
+        if (isNoiseArtifactFile(entry.name)) continue
         const info = classifyArtifact(entry.name)
         if (!info) continue
         let stat

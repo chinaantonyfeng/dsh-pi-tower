@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenUI 卡片</title>
+<link rel="stylesheet" href="/dsh-ai-panel/static?file=openui-styles.css">
+<style>
+  html { color-scheme: dark; }
+  html, body { margin: 0; padding: 0; background: transparent; overflow-x: hidden; }
+  #root { display: block; }
+  #fallback { display: none; padding: 10px 12px; font: 12px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; color: #ffd7dc; background: rgba(122, 42, 51, .35); border: 1px solid rgba(255, 120, 140, .4); border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="fallback"></div>
+<script src="/dsh-ai-panel/static?file=openui-bundle.min.js"></script>
+<script>
+(function () {
+  'use strict';
+  var rootEl = document.getElementById('root');
+  var fallbackEl = document.getElementById('fallback');
+  var handle = null;
+  var lastHeight = 0;
+  function fail(message) {
+    fallbackEl.style.display = 'block';
+    fallbackEl.textContent = String(message || '渲染失败');
+    try { parent.postMessage({ source: 'openui-frame', type: 'error', message: String(message || '') }, '*'); } catch (e) { /* not framed */ }
+  }
+  function sendHeight() {
+    var contentHeight = Math.max(rootEl.scrollHeight, rootEl.offsetHeight, fallbackEl.offsetHeight);
+    var next = Math.max(60, Math.min(4000, Math.ceil(contentHeight + 2)));
+    if (next === lastHeight) return;
+    lastHeight = next;
+    try { parent.postMessage({ source: 'openui-frame', type: 'height', value: next }, '*'); } catch (e) { /* not framed */ }
+  }
+  try { if (typeof ResizeObserver === 'function') new ResizeObserver(sendHeight).observe(rootEl); } catch (e) { /* older engine */ }
+  function render(lang) {
+    try {
+      var O = window.__OpenUI;
+      if (!O || !O.React || !O.createRoot || !O.Renderer) { fail('OpenUI bundle 未加载（检查 /dsh-ai-panel/static 路由）'); return; }
+      fallbackEl.style.display = 'none';
+      fallbackEl.textContent = '';
+      if (!handle) handle = O.createRoot(rootEl);
+      handle.render(O.React.createElement(O.Renderer, {
+        response: String(lang || ''),
+        library: O.openuiChatLibrary,
+        onAction: function (ev) {
+          try { parent.postMessage({ source: 'openui-frame', type: 'action', data: ev }, '*'); } catch (e) { /* not framed */ }
+        },
+        onStateUpdate: function (state) {
+          try { parent.postMessage({ source: 'openui-frame', type: 'state', data: state }, '*'); } catch (e) { /* not framed */ }
+        }
+      }));
+      setTimeout(sendHeight, 80);
+    } catch (e) { fail(String((e && e.stack) || e)); }
+  }
+  window.addEventListener('message', function (event) {
+    var data = event.data || {};
+    if (data.source !== 'ai-panel' || data.type !== 'openui:render') return;
+    render(data.lang);
+  });
+  window.addEventListener('error', function (ev) { fail('脚本错误：' + (ev.message || ev)); });
+  setInterval(sendHeight, 700);
+  try { parent.postMessage({ source: 'openui-frame', type: 'ready' }, '*'); } catch (e) { /* not framed */ }
+})();
+</script>
+</body>
+</html>

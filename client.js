@@ -1465,22 +1465,76 @@ function menuIcon(name) {
 
     /** 交付产物卡片的样式（跟着面板一起挂载 / 卸载）。 */
     const ARTIFACT_CSS = `
-.ap-art-list{display:flex;flex-direction:column;gap:8px;margin:8px 0 2px;min-width:0}
-.ap-art{border:1px solid var(--dsw-border,rgba(127,127,127,.24));border-radius:10px;background:rgba(127,127,127,.05);overflow:hidden;min-width:0}
-.ap-art-body{display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.18);max-height:360px;overflow:auto}
+/* 2026-12-17 晚重做（照宿主 dsh-client-ui-deliverables 的 PresentedFileCard / ChangedFiles）：
+   交付物 = 60px 高的卡片 —— 左边 40×40 类型图标块，中间两行字（13px/500 文件名 + 10px 类型·大小），
+   右边幽灵图标按钮（下载 / 用系统程序打开）。整卡可点；悬停底色 card-fill-hover、副标题换成「点击查看」。
+   圆角/颜色/字体全走宿主 --dsw-alias-* / --dsw-radius-* token（深色值写在括号里兜底）。
+   视觉层次借鉴 cc-switch 的卡片：带类型色的图标块 + 粗标题 + 轻副标题，不再是 mono 文件名 + 三个描边按钮。 */
+.ap-art-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:10px;margin:8px 0 2px;min-width:0}
+.ap-art{display:flex;flex-direction:column;min-width:0;box-sizing:border-box;overflow:hidden;border:.5px solid var(--dsw-alias-border-l1,rgba(127,127,127,.18));border-radius:var(--dsw-radius-lg,16px);background:var(--dsw-alias-card-fill,#212123);color:var(--dsw-alias-label-primary,#f2f3f5);transition:background-color .12s ease,border-color .12s ease}
+.ap-art.is-wide{grid-column:1/-1}
+.ap-art.is-click{cursor:pointer}
+.ap-art.is-click:hover{background:var(--dsw-alias-card-fill-hover,#292929)}
+.ap-art.is-click:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4d93f8))}
+.ap-art-head{display:flex;align-items:center;gap:10px;min-width:0;height:60px;padding:8px 10px;box-sizing:border-box}
+.ap-art-tile{flex:0 0 auto;display:grid;place-items:center;width:40px;height:40px;box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l1,rgba(127,127,127,.16));border-radius:10px;background:var(--dsw-alias-card-tile-fill,rgba(127,127,127,.08));background:color-mix(in srgb,currentColor 10%,var(--dsw-alias-card-tile-fill,rgba(127,127,127,.08)));color:#5b9cf8}
+.ap-art-tile svg{display:block;width:20px;height:20px}
+.ap-art-tile.is-code{color:#9b8cfa}
+.ap-art-tile.is-doc{color:#5b9cf8}
+.ap-art-tile.is-sheet{color:#3fc57a}
+.ap-art-tile.is-slides{color:#f2994a}
+.ap-art-tile.is-pdf{color:#f26d6d}
+.ap-art-tile.is-html{color:#e8a33d}
+.ap-art-tile.is-image{color:#e879a5}
+.ap-art-tile.is-video{color:#b18cff}
+.ap-art-tile.is-audio{color:#38c6b4}
+.ap-art-tile.is-archive{color:#e5b04a}
+.ap-art-info{display:flex;flex:1 1 auto;flex-direction:column;justify-content:center;gap:2px;min-width:0}
+.ap-art-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--dsw-font-family,inherit);font-size:13px;font-weight:500;line-height:20px;color:var(--dsw-alias-label-primary,#f2f3f5)}
+.ap-art-desc{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--dsw-font-family,inherit);font-size:10px;font-weight:400;line-height:16px;color:var(--dsw-alias-label-tertiary,#a2a4a6);font-variant-numeric:tabular-nums}
+.ap-art-desc-b{display:none}
+.ap-art.is-click:hover .ap-art-desc-a{display:none}
+.ap-art.is-click:hover .ap-art-desc-b{display:inline;color:var(--dsw-alias-label-secondary,#c9ccd1)}
+@media (hover:none){.ap-art.is-click .ap-art-desc-a{display:none}.ap-art.is-click .ap-art-desc-b{display:inline}}
+.ap-art-actions{display:inline-flex;flex:none;align-items:center;gap:2px}
+.ap-art-ico{display:inline-grid;place-items:center;width:30px;height:30px;padding:0;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-tertiary,#a2a4a6);font:inherit;line-height:0;text-decoration:none;cursor:pointer;opacity:.8;transition:background-color .12s ease,color .12s ease,opacity .12s ease}
+.ap-art-ico svg{display:block;width:16px;height:16px}
+.ap-art:hover .ap-art-ico{opacity:1}
+.ap-art-ico:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(255,255,255,.08));color:var(--dsw-alias-label-primary,#f2f3f5)}
+.ap-art-ico:focus-visible{outline:none;box-shadow:inset 0 0 0 2px var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary,#4d93f8))}
+.ap-art-err{flex:0 0 auto;font-size:11px;color:var(--dsw-alias-state-error-primary,#f25a5a)}
+.ap-art-body{display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.16);border-top:.5px solid var(--dsw-alias-border-l2,rgba(127,127,127,.14));max-height:360px;overflow:auto}
 .ap-art-img{display:block;max-width:100%;max-height:340px;object-fit:contain;cursor:zoom-in}
 .ap-art-video{display:block;max-width:100%;max-height:340px;background:#000}
 .ap-art-audio{display:block;width:100%;padding:8px;box-sizing:border-box}
 .ap-art-frame{display:block;width:100%;height:420px;border:none;background:#fff}
 .ap-art-pre{margin:0;padding:10px 12px;max-height:300px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;line-height:1.6;white-space:pre-wrap;word-break:break-all;width:100%;box-sizing:border-box}
 .ap-art-more{display:block;width:100%;padding:5px;border:none;border-top:1px solid var(--dsw-border,rgba(127,127,127,.2));background:none;color:var(--ap-tint);font:inherit;font-size:11.5px;cursor:pointer}
-.ap-art-bar{display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:11.5px;min-width:0}
-.ap-art-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.ap-art-size{flex:0 0 auto;color:var(--dsw-text-muted,#64748b);font-variant-numeric:tabular-nums}
-.ap-art-btn{flex:0 0 auto;border:1px solid var(--dsw-border,rgba(127,127,127,.28));border-radius:7px;background:none;color:var(--dsw-text-secondary,#94a3b8);font:inherit;font-size:11.5px;line-height:1;padding:5px 8px;cursor:pointer;text-decoration:none}
-.ap-art-btn:hover{background:rgba(127,127,127,.14);color:var(--dsw-text-primary,#e2e8f0)}
-.ap-art-err{flex:0 0 auto;color:#fca5a5}
-.ap-art-drawer-head{padding:4px 0 8px;font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
+.ap-art-missing{border-style:dashed;background:transparent}
+.ap-art-missing .ap-art-tile{opacity:.55}
+.ap-art-missing .ap-art-name{color:var(--dsw-alias-label-secondary,#b6b9be)}
+.ap-art-desc-missing{color:var(--dsw-alias-state-error-primary,#f25a5a)}
+.ap-art-view-body{flex:1 1 auto;min-height:0;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:12px;box-sizing:border-box}
+.ap-art-view-pre{margin:0;width:100%;max-width:1100px;white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.65;color:#e2e8f0;background:rgba(255,255,255,.05);border-radius:10px;padding:14px 16px;box-sizing:border-box}
+.ap-art-view-frame{display:block;width:100%;max-width:1200px;height:100%;min-height:60vh;border:none;border-radius:10px;background:#fff}
+.ap-art-view-img{display:block;max-width:100%;max-height:100%;object-fit:contain}
+.ap-art-view-video{max-width:100%;max-height:100%;background:#000}
+.ap-art-view-audio{width:100%;max-width:700px}
+.ap-art-view-note{padding:24px;color:#cbd5e1;font-size:13px}
+.ap-art-view-err{flex:0 0 auto;padding:8px 14px;color:#fecaca;font-size:12px}
+.ap-art-drawer-head{padding:4px 0 8px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#a2a4a6)}
+/* 本轮产物（交付物卡片）：这一轮新写/改过的文件，点卡片即看。标题 = 「本轮产物 [2]  ……  点卡片即可查看」。 */
+.ap-turn-arts{margin:12px 0 2px;min-width:0}
+.ap-turn-arts-head{display:flex;align-items:center;gap:6px;padding:0 2px 6px;font-size:12px;line-height:18px;color:var(--dsw-alias-label-tertiary,#a2a4a6)}
+.ap-turn-arts-title{color:var(--dsw-alias-label-secondary,#c9ccd1);font-weight:500}
+.ap-turn-arts-count{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;box-sizing:border-box;border-radius:9px;background:var(--dsw-alias-card-tile-fill,rgba(127,127,127,.14));color:var(--dsw-alias-label-tertiary,#a2a4a6);font-size:11px;line-height:1;font-variant-numeric:tabular-nums}
+.ap-turn-arts-tip{margin-left:auto;font-size:11px;color:var(--dsw-alias-label-tertiary,#a2a4a6)}
+/* OpenUI 卡片（试点）：同源 iframe 装官方渲染器；高度由画框自己量好回传。 */
+.ap-turn.has-openui .ap-col{flex:1 1 auto;width:100%;min-width:0}
+.ap-openui{width:100%;margin:8px 0 2px;min-width:0}
+.ap-openui-frame{display:block;width:100%;min-height:64px;border:none;border-radius:12px;background:transparent;overflow:hidden}
+.ap-openui-note{margin-top:6px;font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
+.ap-openui-err{margin-bottom:6px;padding:8px 10px;border:1px solid rgba(255,120,140,.4);border-radius:9px;background:rgba(122,42,51,.25);color:#ffd7dc;font-size:11.5px;white-space:pre-wrap;word-break:break-word}
 `;
 
     /** Panel styling. Rendered as a <style> element, so it leaves with the panel. */
@@ -1842,6 +1896,86 @@ function menuIcon(name) {
       return `${(count / 1024 / 1024 / 1024).toFixed(2)} GB`;
     };
 
+    /* ── 产物卡片的「长相」（2026-12-17 晚）──────────────────────────────────────────
+       用户：「你可以看到你自己的 ui 输出和产物交付的样式吗？他们的怎么看着就那么的别扭呢？」
+       派塔台早先的卡片是一条 mono 文件名 + 一排三个描边小按钮（查看/下载/打开），像工具栏，不像交付物。
+       现在照宿主的交付物卡片（dsh-client-ui-deliverables 的 PresentedFileCard / Deliverables.module.css）做：
+       60px 高、左 40px 文件类型图标块、右两行字（13px/500 文件名 + 10px 类型·大小），
+       操作收成右侧的幽灵图标按钮；悬停时副标题换成「点击查看」、卡片底色换成 card-fill-hover。
+       颜色/圆角/字体全部走宿主的 --dsw-alias-* / --dsw-radius-* token（深色浅色主题自动跟随），
+       并借了 cc-switch 卡片「品牌色图标块 + 粗标题 + 轻副标题」的层次。 */
+    const ARTIFACT_TYPE_LABELS = {
+      md: 'Markdown', markdown: 'Markdown', txt: '纯文本', csv: 'CSV 表格', log: '日志',
+      json: 'JSON', jsonc: 'JSON', yaml: 'YAML', yml: 'YAML', xml: 'XML', toml: 'TOML', ini: '配置',
+      js: 'JavaScript', mjs: 'JavaScript', cjs: 'JavaScript', ts: 'TypeScript', tsx: 'TypeScript', jsx: 'JavaScript',
+      py: 'Python', go: 'Go', rs: 'Rust', java: 'Java', c: 'C', cpp: 'C++', h: 'C 头文件', hpp: 'C++ 头文件',
+      cs: 'C#', rb: 'Ruby', php: 'PHP', sh: 'Shell', ps1: 'PowerShell', bat: '批处理', sql: 'SQL',
+      html: '网页', htm: '网页', pdf: 'PDF 文档',
+      png: 'PNG 图片', jpg: 'JPEG 图片', jpeg: 'JPEG 图片', gif: 'GIF 图片', webp: 'WebP 图片', bmp: 'BMP 图片', avif: 'AVIF 图片', svg: 'SVG 矢量图', ico: '图标',
+      mp4: 'MP4 视频', webm: 'WebM 视频', mov: 'MOV 视频', m4v: 'M4V 视频', mkv: 'MKV 视频',
+      mp3: 'MP3 音频', wav: 'WAV 音频', m4a: 'M4A 音频', ogg: 'OGG 音频', flac: 'FLAC 音频',
+      docx: 'Word 文档', doc: 'Word 文档', odt: 'Word 文档', xlsx: 'Excel 表格', xls: 'Excel 表格', ods: 'Excel 表格',
+      pptx: 'PowerPoint 演示', ppt: 'PowerPoint 演示', odp: 'PowerPoint 演示',
+      zip: 'ZIP 压缩包', '7z': '7Z 压缩包', rar: 'RAR 压缩包', tar: 'TAR 归档', gz: 'GZIP 压缩包', tgz: 'GZIP 压缩包', bz2: 'BZIP2 压缩包',
+    };
+    const artifactExt = (filePath) => {
+      const name = artifactName(filePath);
+      const dot = name.lastIndexOf('.');
+      return dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+    };
+    const artifactTypeLabel = (filePath, kind) => {
+      const ext = artifactExt(filePath);
+      return ARTIFACT_TYPE_LABELS[ext]
+        || ({ text: '文本', code: '代码', pdf: 'PDF 文档', html: '网页', image: '图片', video: '视频', audio: '音频', office: '办公文档', archive: '压缩包' }[kind] || '文件');
+    };
+    const artifactVariant = (kind, filePath) => {
+      const ext = artifactExt(filePath);
+      if (kind === 'text') return ext === 'csv' ? 'sheet' : 'doc';
+      if (kind === 'office') {
+        if (/^(xls|xlsx|ods)$/.test(ext)) return 'sheet';
+        if (/^(ppt|pptx|odp)$/.test(ext)) return 'slides';
+        return 'doc';
+      }
+      return kind || 'doc';
+    };
+    /** 文件类型图标块（40×40，颜色随类型；几何图形全内联，不依赖宿主内部组件）。 */
+    const artifactGlyph = (kind, filePath) => {
+      const variant = artifactVariant(kind, filePath);
+      const P = (d, extra) => h('path', Object.assign({ d }, extra || {}));
+      const page = () => [
+        P('M7 3.2h6.3l4.3 4.3v11.3a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5.2a2 2 0 0 1 2-2Z'),
+        P('M13.2 3.3v4.3h4.3'),
+      ];
+      let shapes;
+      if (variant === 'code') {
+        shapes = [P('M8.6 7.2 4.7 12l3.9 4.8'), P('M15.4 7.2l3.9 4.8-3.9 4.8'), P('M13.4 5.4l-2.8 13.2')];
+      } else if (variant === 'sheet') {
+        shapes = [...page(), P('M8.6 12h6.8a.6.6 0 0 1 .6.6v5a.6.6 0 0 1-.6.6H8.6a.6.6 0 0 1-.6-.6v-5a.6.6 0 0 1 .6-.6Z'), P('M8 14.6h8'), P('M12 12v6')];
+      } else if (variant === 'slides') {
+        shapes = [P('M4.2 5h15.6a.8.8 0 0 1 .8.8v9.4a.8.8 0 0 1-.8.8H4.2a.8.8 0 0 1-.8-.8V5.8a.8.8 0 0 1 .8-.8Z'), P('M12 16v4'), P('M8.4 20h7.2'), P('M9.6 11.8l1.8-1.8 1.6 1.6 2.8-2.8')];
+      } else if (variant === 'pdf') {
+        shapes = [...page(), P('M8.3 12.4h7.1'), P('M8.3 15.1h7.1'), P('M8.3 17.8h4.2')];
+      } else if (variant === 'html') {
+        shapes = [h('circle', { cx: 12, cy: 12, r: 8.3 }), P('M3.8 12h16.4'), h('ellipse', { cx: 12, cy: 12, rx: 3.8, ry: 8.3 })];
+      } else if (variant === 'image') {
+        shapes = [h('rect', { x: 3.4, y: 4.8, width: 17.2, height: 14.4, rx: 2.4 }), h('circle', { cx: 8.4, cy: 9.4, r: 1.5 }), P('M4.6 17.6l4.6-4.6 3.1 3.1 2.4-2.4 4.8 4.8')];
+      } else if (variant === 'video') {
+        shapes = [h('rect', { x: 3.4, y: 5.8, width: 17.2, height: 12.4, rx: 2.6 }), P('M10.2 9.2v5.6l4.9-2.8z', { fill: 'currentColor', stroke: 'none' })];
+      } else if (variant === 'audio') {
+        shapes = [P('M9 17.6V6.4l9-1.8v10.9'), h('circle', { cx: 6.8, cy: 17.6, r: 2.2, fill: 'currentColor', stroke: 'none' }), h('circle', { cx: 15.8, cy: 16.1, r: 2.2, fill: 'currentColor', stroke: 'none' })];
+      } else if (variant === 'archive') {
+        shapes = [P('M4.4 8V6.4a1.6 1.6 0 0 1 1.6-1.6h12a1.6 1.6 0 0 1 1.6 1.6V8'), h('rect', { x: 3.6, y: 8, width: 16.8, height: 3, rx: 0.8 }), P('M5.4 11v7.4a1.6 1.6 0 0 0 1.6 1.6h10a1.6 1.6 0 0 0 1.6-1.6V11'), P('M10 14h4')];
+      } else {
+        shapes = [...page(), P('M8.3 12.2h6.6'), P('M8.3 15h6.6'), P('M8.3 17.8h3.8')];
+      }
+      return h('span', { className: `ap-art-tile is-${variant}`, 'aria-hidden': 'true' },
+        h('svg', { viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' }, ...shapes));
+    };
+    const ARTIFACT_ICON_DOWNLOAD = h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+      h('path', { d: 'M12 4v11' }), h('path', { d: 'm7.5 10.8 4.5 4.5 4.5-4.5' }), h('path', { d: 'M5 19.5h14' }));
+    const ARTIFACT_ICON_OPEN = h('svg', { viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+      h('path', { d: 'M14 5h5v5' }), h('path', { d: 'M19 5l-8 8' }), h('path', { d: 'M11 6.5H7.5A2.5 2.5 0 0 0 5 9v7.5A2.5 2.5 0 0 0 7.5 19H15a2.5 2.5 0 0 0 2.5-2.5V13' }));
+
     /** 抽路径时遇到就截断的字符（引号、尖括号、竖线、通配符、括号尾巴、中文标点…）。 */
     const ARTIFACT_STOP = new Set([
       '\n', '\r', '\t', '\0',
@@ -2014,13 +2148,16 @@ function menuIcon(name) {
       return probe;
     }
 
-    function ArtifactCard({ path: filePath, onZoom, textPreview }) {
+    function ArtifactCard({ path: filePath, onZoom, textPreview, showMissing, size }) {
       const probe = useArtifactProbe(filePath);
       const kind = artifactKind(filePath);
       const name = artifactName(filePath);
+      // HEAD 没带回 content-length 时，用服务端随 artifacts 事件给的字节数（否则紧凑卡片上显示「0 B」）。
+      const shownBytes = probe.size || Number(size) || 0;
       const [text, setText] = React.useState(null);
       const [expanded, setExpanded] = React.useState(false);
       const [error, setError] = React.useState('');
+      const [viewing, setViewing] = React.useState(false);
       const wantsText = (kind === 'text' || kind === 'code') && Boolean(textPreview);
       React.useEffect(() => {
         if (probe.ok !== true || !wantsText) return undefined;
@@ -2032,7 +2169,18 @@ function menuIcon(name) {
           .catch(() => { if (alive) setText(''); });
         return () => { alive = false; };
       }, [filePath, probe.ok, wantsText]);
-      if (probe.ok !== true || !kind) return null;
+      if (probe.ok === null || !kind) return null;
+      if (probe.ok === false) {
+        // 2026-12-17：本轮产物的文件被移走/删掉时，卡片不再无声消失（用户会以为「没持久保存」）——
+        // 留一张灰卡说明；其它地方（正文里顺带提到的路径）照旧静默隐藏，免得多出噪音。
+        if (!showMissing) return null;
+        return h('div', { className: 'ap-art ap-art-missing' },
+          h('div', { className: 'ap-art-head' },
+            artifactGlyph(kind, filePath),
+            h('span', { className: 'ap-art-info' },
+              h('span', { className: 'ap-art-name', title: filePath }, name),
+              h('span', { className: 'ap-art-desc ap-art-desc-missing' }, '文件已不在了（被移走或删除）'))));
+      }
       const openWithSystem = () => {
         setError('');
         fetch('/dsh-ai-panel/open', {
@@ -2044,6 +2192,16 @@ function menuIcon(name) {
             .then((data) => (response.ok ? data : Promise.reject(new Error(data.error || `HTTP ${response.status}`)))))
           .then(() => setError(''))
           .catch((reason) => setError(String(reason.message || reason)));
+      };
+      // 2026-12-17 用户「本轮产物我点不了啊」：整张卡片可点 —— 文本/代码/网页/PDF 点开是面板内预览浮层
+      // （图片仍走缩放灯箱），Office/压缩包等没有内嵌预览的交给系统默认程序。
+      const inPanel = kind === 'text' || kind === 'code' || kind === 'pdf' || kind === 'html';
+      const clickable = inPanel || kind === 'image' || kind === 'office' || kind === 'archive';
+      const openCard = (event) => {
+        if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+        if (kind === 'image') { if (onZoom) onZoom(filePath); return; }
+        if (inPanel) { setViewing(true); return; }
+        openWithSystem();
       };
       let body = null;
       if (kind === 'image') {
@@ -2064,24 +2222,48 @@ function menuIcon(name) {
         body = h(React.Fragment, null,
           h('pre', { className: 'ap-art-pre' }, text === null ? '读取中…' : (expanded ? text : text.slice(0, 4000))),
           text && text.length > 4000
-            ? h('button', { className: 'ap-art-more', onClick: () => setExpanded((value) => !value) },
+            ? h('button', { className: 'ap-art-more', onClick: (event) => { event.stopPropagation(); setExpanded((value) => !value); } },
               expanded ? '收起' : `展开全部（${artifactSize(text.length)} 文本）`)
             : null);
       }
-      return h('div', { className: 'ap-art' },
-        body ? h('div', { className: 'ap-art-body' }, body) : null,
-        h('div', { className: 'ap-art-bar' },
-          h('span', { className: 'ap-art-name', title: filePath }, name),
-          h('span', { className: 'ap-art-size' }, artifactSize(probe.size)),
-          kind === 'image' && onZoom
-            ? h('button', { className: 'ap-art-btn', onClick: () => onZoom(filePath), title: '放大查看' }, '放大')
-            : null,
-          h('a', { className: 'ap-art-btn', href: artifactUrl(filePath, true), download: name, title: '下载到本机' }, '下载'),
-          h('button', {
-            className: 'ap-art-btn', onClick: openWithSystem,
-            title: '用系统默认程序打开（代码文件只打开它所在的文件夹，不会执行）',
-          }, '打开'),
-          error ? h('span', { className: 'ap-art-err', title: error }, '打不开') : null));
+      // 卡片副标题：类型 · 大小（例：Markdown · 9.2 KB）；悬停时换成动作提示（照宿主「预览提示」的做法）。
+      const typeLabel = artifactTypeLabel(filePath, kind);
+      const metaText = shownBytes > 0 ? `${typeLabel} · ${artifactSize(shownBytes)}` : typeLabel;
+      const hoverHint = kind === 'image' ? '点击放大查看'
+        : inPanel ? '点击查看'
+          : (kind === 'office' || kind === 'archive') ? '点击用系统程序打开' : '';
+      // 内嵌画框 / 播放器的卡片占满整行（半栏放不下 420px 高的 PDF 画框与控制条）；图片仍可两栏并排。
+      const wide = kind === 'pdf' || kind === 'html' || kind === 'video' || kind === 'audio';
+      return h(React.Fragment, null,
+        h('div', {
+          className: `ap-art ap-art-${kind}${clickable ? ' is-click' : ''}${wide ? ' is-wide' : ''}`,
+          onClick: clickable ? openCard : undefined,
+          title: clickable ? filePath : undefined,
+        },
+        // 2026-12-17 晚重排：整张卡仍是「点哪都能打开」（头部、留白都冒泡到根 onClick）；
+        // 只有右侧两个幽灵图标按钮各自 stopPropagation，不会误触预览。
+        h('div', { className: 'ap-art-head' },
+          artifactGlyph(kind, filePath),
+          h('span', { className: 'ap-art-info' },
+            h('span', { className: 'ap-art-name', title: filePath }, name),
+            h('span', { className: 'ap-art-desc' },
+              h('span', { className: 'ap-art-desc-a' }, metaText),
+              hoverHint ? h('span', { className: 'ap-art-desc-b' }, hoverHint) : null)),
+          h('span', { className: 'ap-art-actions' },
+            h('a', {
+              className: 'ap-art-ico', href: artifactUrl(filePath, true), download: name,
+              title: '下载到本机', 'aria-label': `下载 ${name}`,
+              onClick: (event) => event.stopPropagation(),
+            }, ARTIFACT_ICON_DOWNLOAD),
+            h('button', {
+              type: 'button', className: 'ap-art-ico',
+              onClick: (event) => { event.stopPropagation(); openWithSystem(); },
+              title: '用系统默认程序打开（代码文件只打开它所在的文件夹，不会执行）',
+              'aria-label': `用系统程序打开 ${name}`,
+            }, ARTIFACT_ICON_OPEN),
+            error ? h('span', { className: 'ap-art-err', title: error }, '打不开') : null)),
+        body ? h('div', { className: 'ap-art-body' }, body) : null),
+        viewing ? h(ArtifactViewer, { path: filePath, onClose: () => setViewing(false) }) : null);
     }
 
     /** 全屏看图：缩放、下载、新窗口；点背景或按 Esc 关闭。 */
@@ -2115,15 +2297,220 @@ function menuIcon(name) {
         }))));
     }
 
-    /** 一条回答里提到的产物：媒体直接内嵌，其它给一行（下载 / 打开）。 */
+    /**
+     * 产物预览浮层（2026-12-17 用户「本轮产物 我点不了啊」）：点卡片就把文件打开看 ——
+     * 文本/代码看全文（可滚动复制），网页/PDF 大画框，音视频带控制条，图片可缩放；
+     * Office/压缩包等面板里看不了内容的，卡片直接交给系统默认程序。Esc 或点背景关闭。
+     */
+    function ArtifactViewer({ path: filePath, onClose }) {
+      const kind = artifactKind(filePath);
+      const name = artifactName(filePath);
+      const [text, setText] = React.useState(null);
+      const [error, setError] = React.useState('');
+      React.useEffect(() => {
+        const onKey = (event) => { if (event.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [onClose]);
+      const wantsText = kind === 'text' || kind === 'code';
+      React.useEffect(() => {
+        if (!wantsText) return undefined;
+        let alive = true;
+        setText(null);
+        fetch(artifactUrl(filePath))
+          .then((response) => (response.ok ? response.text() : Promise.reject(new Error(`HTTP ${response.status}`))))
+          .then((body) => { if (alive) setText(String(body).slice(0, 400000)); })
+          .catch((reason) => { if (alive) { setText(''); setError(String(reason.message || reason)); } });
+        return () => { alive = false; };
+      }, [filePath, wantsText]);
+      const openWithSystem = () => {
+        setError('');
+        fetch('/dsh-ai-panel/open', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ path: filePath }),
+        })
+          .then((response) => response.json().catch(() => ({}))
+            .then((data) => (response.ok ? data : Promise.reject(new Error(data.error || `HTTP ${response.status}`)))))
+          .catch((reason) => setError(String(reason.message || reason)));
+      };
+      let content = null;
+      if (kind === 'text' || kind === 'code') {
+        content = h('pre', { className: 'ap-art-view-pre' }, text === null ? '读取中…' : text);
+      } else if (kind === 'html') {
+        // sandbox=""：不透明源，脚本不跑、读不到面板存储 —— 和卡片里的小画框同一条安全口径。
+        content = h('iframe', { className: 'ap-art-view-frame', src: artifactUrl(filePath), title: name, sandbox: '' });
+      } else if (kind === 'pdf') {
+        content = h('iframe', { className: 'ap-art-view-frame', src: artifactUrl(filePath), title: name });
+      } else if (kind === 'video') {
+        content = h('video', { className: 'ap-art-view-video', src: artifactUrl(filePath), controls: true });
+      } else if (kind === 'audio') {
+        content = h('audio', { className: 'ap-art-view-audio', src: artifactUrl(filePath), controls: true });
+      } else if (kind === 'image') {
+        content = h('img', { className: 'ap-art-view-img', src: artifactUrl(filePath), alt: name });
+      } else {
+        content = h('div', { className: 'ap-art-view-note' }, '这种文件面板里看不了内容 —— 点右上「用系统程序打开」。');
+      }
+      return toBody(h('div', {
+        className: 'ap-art-lb', role: 'dialog', 'aria-modal': 'true', onClick: onClose,
+      },
+      h('div', { className: 'ap-art-lb-bar', onClick: (event) => event.stopPropagation() },
+        h('span', { className: 'ap-art-lb-name', title: filePath }, name),
+        h('a', { className: 'ap-art-lb-btn', href: artifactUrl(filePath, true), download: name }, '下载'),
+        h('button', { className: 'ap-art-lb-btn', onClick: openWithSystem }, '用系统程序打开'),
+        h('button', { className: 'ap-art-lb-btn', onClick: onClose }, '关闭')),
+      h('div', { className: 'ap-art-view-body', onClick: (event) => event.stopPropagation() }, content),
+      error ? h('div', { className: 'ap-art-view-err' }, error) : null));
+    }
+
+    /** 一条回答里提到的产物：媒体直接内嵌，文本/代码内联预览，其它给下载 / 打开。 */
     function ArtifactList({ text }) {
       const paths = React.useMemo(() => collectArtifactPaths(text).slice(0, 12), [text]);
       const [zoom, setZoom] = React.useState('');
       if (!paths.length) return null;
       return h(React.Fragment, null,
         h('div', { className: 'ap-art-list' },
+          // 2026-12-17：对话里的交付物卡片恢复紧凑的一行条（点卡片 / 「查看」再见全文）。
+          // 之前把正文预览直接内联在对话流里，一张卡片就吃掉半屏，codex 的长回答整屏都是文件内容。
           paths.map((filePath) => h(ArtifactCard, { key: filePath, path: filePath, onZoom: setZoom }))),
         zoom ? h(ArtifactLightbox, { path: zoom, onClose: () => setZoom('') }) : null);
+    }
+
+    /**
+     * 本轮产物（2026-12-16）：agent 这一轮在工作目录里新写/改过的文件，服务端按 mtime 挑好后随
+     * `artifacts` 事件发来，这里渲染成和「提到的产物」同款的一行条 —— 点卡片弹出预览浮层看全文
+     * （图片放大、网页 / PDF 大画框、音视频带控制条），其它可下载或交给系统默认程序打开。
+     * 这样 agent 不必在回答里写出绝对路径，用户也能点开就看到它交付的东西。
+     * 2026-12-17：不再内联正文预览（太占屏）；服务端已滤掉追踪底账/提示词等内部文件，这里对
+     * 旧消息里已存下的 artifacts 再做一次同样的过滤，让被淹过的会话也恢复可读。
+     */
+    const TURN_ART_NOISE_DIR = /^(?:node_modules|\.git|\.hg|\.svn|\.venv|venv|__pycache__|\.next|\.nuxt|\.cache|\.pnpm-store|\.npm|\.yarn|dist|build|coverage|\.idea|\.vscode|tmp|logs?|cache|state|states|sessions?|history|backups?|tracking|\.story|追踪|追蹤)$/i;
+    const TURN_ART_NOISE_NAME = /^(?:tracking\b|_?tracking[-_]|writer_prompt\b|prompt[-_]|\.)/i;
+    const TURN_ART_NOISE_EXT = /\.(?:bak|tmp|temp|log|lock|swp|swo|orig|rej)$/i;
+    function isNoiseTurnArtifact(filePath) {
+      const parts = String(filePath || '').split(/[\\/]+/).filter(Boolean);
+      if (!parts.length) return true;
+      const name = parts[parts.length - 1];
+      if (TURN_ART_NOISE_NAME.test(name) || TURN_ART_NOISE_EXT.test(name) || /\.bak[-.]/i.test(name)) return true;
+      return parts.slice(0, -1).some((segment) => segment.startsWith('.') || TURN_ART_NOISE_DIR.test(segment));
+    }
+    function TurnArtifacts({ items }) {
+      const [zoom, setZoom] = React.useState('');
+      if (!items || !items.length) return null;
+      return h(React.Fragment, null,
+        h('div', { className: 'ap-turn-arts' },
+          h('div', { className: 'ap-turn-arts-head' },
+            h('span', { className: 'ap-turn-arts-title' }, '本轮产物'),
+            h('span', { className: 'ap-turn-arts-count', title: `${items.length} 个文件` }, String(items.length)),
+            h('span', { className: 'ap-turn-arts-tip' }, '点卡片即可查看')),
+          h('div', { className: 'ap-art-list' },
+            items.map((item) => h(ArtifactCard, { key: item.path, path: item.path, onZoom: setZoom, showMissing: true, size: item.size })))),
+        zoom ? h(ArtifactLightbox, { path: zoom, onClose: () => setZoom('') }) : null);
+    }
+
+    /* ── OpenUI 卡片（2026-12-16 试点）：回答里如果带 OpenUI Lang，就交给官方渲染器画成卡片 ──
+       渲染发生在 /dsh-ai-panel/static?file=openui-frame.html 这个同源 iframe 里（sandbox 只给
+       allow-scripts：不透明源，读不到面板存储也调不动面板接口）。面板 → 画框发 Lang（postMessage），
+       画框 → 面板回 ready / height / action / state。点卡片上 @ToAssistant 的按钮时，画框把
+       humanFriendlyMessage（+ formState）抛回来，这里把它填进输入框 —— 要不要发由人按 Enter 决定。 */
+    const looksLikeOpenUILang = (value) => {
+      const text = String(value ?? '').trim()
+      if (text.length < 8) return false
+      if (/^#{1,6}\s/.test(text) || /```/.test(text)) return false
+      return /\broot\s*=/.test(text) && /^\s*[A-Za-z_]\w*\s*=/m.test(text) && /\w+\(/.test(text)
+    };
+
+    /** 从回答里取 OpenUI Lang：认 ```openui / ```openui-lang 围栏，也认整条回答就是 Lang（官方提示要求的形态）。 */
+    const collectOpenUILang = (text) => {
+      const raw = String(text ?? '')
+      if (!raw.trim()) return [];
+      const out = [];
+      const fence = /```[ \t]*([A-Za-z][\w-]*)?[^\n]*\n([\s\S]*?)```/g;
+      let match;
+      while ((match = fence.exec(raw))) {
+        const info = String(match[1] || '').toLowerCase();
+        const body = String(match[2] || '').trim();
+        if (!body) continue;
+        if (info.startsWith('openui') && looksLikeOpenUILang(body)) out.push(body);
+        else if (!info && looksLikeOpenUILang(body) && /\b(Card|CardHeader)\s*\(/.test(body)) out.push(body);
+      }
+      if (!out.length && looksLikeOpenUILang(raw)) out.push(raw.trim());
+      return out;
+    };
+
+    /** 把 OpenUI Lang 从要按 Markdown 渲染的文字里拿掉（卡片已画出，不再重复显示源码）。规则与 collectOpenUILang 一致。 */
+    const stripOpenUILang = (text) => {
+      const raw = String(text ?? '');
+      if (!/```/.test(raw) && looksLikeOpenUILang(raw)) return '';
+      let out = '';
+      let last = 0;
+      const fence = /```[ \t]*([A-Za-z][\w-]*)?[^\n]*\n([\s\S]*?)```/g;
+      let match;
+      while ((match = fence.exec(raw))) {
+        const info = String(match[1] || '').toLowerCase();
+        const body = String(match[2] || '').trim();
+        const qualifies = Boolean(body) && ((info.startsWith('openui') && looksLikeOpenUILang(body)) || (!info && looksLikeOpenUILang(body) && /\b(Card|CardHeader)\s*\(/.test(body)));
+        if (qualifies) { out += raw.slice(last, match.index); last = match.index + match[0].length; }
+      }
+      out += raw.slice(last);
+      return out.trim();
+    };
+
+    // v=2：改了画框页（ResizeObserver 量高）后靠它绕过 max-age 缓存（静态路由对 html 已改 no-store）。
+    const OPENUI_FRAME_URL = '/dsh-ai-panel/static?file=openui-frame.html&v=2';
+    /** 提示词走 stdin 的 CLI 才装得下 47KB 官方 OpenUI 系统提示；hermes / openclaw 把它放 argv，装不下。 */
+    const OPENUI_CLIS = new Set(['claude', 'codex', 'pi', 'opencode', 'mcode']);
+
+    function OpenUIBlock({ lang, onAsk }) {
+      const frameRef = React.useRef(null);
+      const askRef = React.useRef(onAsk);
+      askRef.current = onAsk;
+      const [height, setHeight] = React.useState(320);
+      const [note, setNote] = React.useState('');
+      const [failed, setFailed] = React.useState('');
+      const sendLang = React.useCallback(() => {
+        const frame = frameRef.current;
+        if (!frame || !frame.contentWindow) return;
+        try { frame.contentWindow.postMessage({ source: 'ai-panel', type: 'openui:render', lang }, '*'); } catch (e) { /* frame not ready */ }
+      }, [lang]);
+      React.useEffect(() => {
+        const onMessage = (event) => {
+          const frame = frameRef.current;
+          if (!frame || event.source !== frame.contentWindow) return;
+          const data = event.data || {};
+          if (data.source !== 'openui-frame') return;
+          if (data.type === 'ready') { sendLang(); return; }
+          if (data.type === 'height') { const value = Number(data.value) || 0; if (value > 0) setHeight(Math.max(64, Math.min(2400, value))); return; }
+          if (data.type === 'error') { setFailed(String(data.message || 'OpenUI 渲染失败').slice(0, 400)); return; }
+          if (data.type === 'action') {
+            const payload = data.data || {};
+            const text = typeof payload.humanFriendlyMessage === 'string' ? payload.humanFriendlyMessage.trim() : '';
+            if (text && typeof askRef.current === 'function') {
+              askRef.current(text);
+              setNote('已把卡片回传的内容填进输入框 —— 按 Enter 发送（或先改一改）。');
+            } else if (payload.type === 'open_url' && payload.params && typeof payload.params.url === 'string' && /^https?:\/\//i.test(payload.params.url)) {
+              window.open(payload.params.url, '_blank', 'noopener,noreferrer');
+            }
+            return;
+          }
+        };
+        window.addEventListener('message', onMessage);
+        // 画框可能在监听器挂上之前就 ready 了：再补推一次（late ready 也会触发渲染）。
+        const retry = setTimeout(sendLang, 900);
+        return () => { window.removeEventListener('message', onMessage); clearTimeout(retry); };
+      }, [sendLang]);
+      return h('div', { className: 'ap-openui' },
+        failed ? h('div', { className: 'ap-openui-err' }, `OpenUI 渲染失败：${failed}`) : null,
+        h('iframe', {
+          ref: frameRef,
+          className: 'ap-openui-frame',
+          src: OPENUI_FRAME_URL,
+          title: 'OpenUI 卡片',
+          sandbox: 'allow-scripts',
+          onLoad: sendLang,
+          style: { height: `${height}px` },
+        }),
+        note ? h('div', { className: 'ap-openui-note' }, note) : null);
     }
 
     /** 产物清单：这次对话里提到的 + 工作目录里最近改过的（宿主只读扫描，按时间倒序）。 */
@@ -2503,6 +2890,19 @@ function menuIcon(name) {
               source: data.source ?? '',
               stale: Boolean(data.cli) && data.cli !== cli,
             });
+            // ★ 2026-12-17「pi 为什么不能选择模型」：localStorage 里存着的「本轮临时模型」若是旧通道名
+            //   （路由改造前选过的 minimax-cn/MiniMax-M4 之类），它已不在当前 router/* 清单里 ——
+            //   渲染时会被当成「自定义模型」显示成输入框，把下拉框顶掉。清单到了就把它作废、回到下拉。
+            //   只在「带斜杠的 provider 前缀已经不在清单里」时清，手打的自定义模型名不受影响。
+            const options = Array.isArray(data.options) ? data.options : [];
+            const chosen = String(STORES[cli].get().model || '').trim();
+            const providerOf = (name) => (name.includes('/') ? name.slice(0, name.indexOf('/')) : '');
+            const knownProviders = new Set(options.map(providerOf).filter(Boolean));
+            if (chosen && chosen !== data.current && !options.includes(chosen)
+              && providerOf(chosen) && knownProviders.size > 0 && !knownProviders.has(providerOf(chosen))) {
+              STORES[cli].set({ model: '' });
+              setModelNote(`之前的临时模型「${chosen}」已不在可选清单里，已回到默认（${data.current || 'CLI 默认'}）—— 下拉里可以重新选。`);
+            }
           })
           .catch(() => { /* the box still accepts a manual name */ });
         return () => { alive = false; };
@@ -2694,6 +3094,7 @@ function menuIcon(name) {
         '/model    查看当前模型',
         '/model <名字>  本次临时换模型；/model default 还原',
         '/default <名字> 写进 CLI 配置，成为长期默认',
+        '/openui <问题>   这一轮让模型用 OpenUI 卡片回答（试点；claude / codex / pi / opencode / mcode）',
         '/cost     本会话累计成本',
         '/stop     停止正在运行的这一轮',
         '/help     显示这份清单',
@@ -2742,6 +3143,16 @@ function menuIcon(name) {
           writeDefaultModel(arg);
           return `正在把 ${arg} 写进 ${label(cli)} 的配置…`;
         }
+        if (name === 'openui') {
+          // 2026-12-16 试点：卡片回答。命令本身不发给 CLI —— 改成一次特殊发送（openui 标记），
+          // 服务端会给提示词接上官方的 openui-lang 系统提示，模型只回 OpenUI Lang，前端画成卡片。
+          if (!arg) return '用法：/openui <问题> —— 这一轮让模型用 OpenUI 卡片回答（例如 /openui 给我看看模型路由的状态卡片）';
+          if (!OPENUI_CLIS.has(cli)) {
+            return `${label(cli)} 这一轮用不了 OpenUI 卡片模式：它把提示词放命令行参数里，Windows 命令行装不下官方的 47KB 系统提示。换 claude / codex / pi / opencode / mcode 试试。`;
+          }
+          send({ text: arg, openui: true, display: `/openui ${arg}` });
+          return null;
+        }
         return `未知命令 /${name}。输入 /help 查看可用命令。`;
       };
 
@@ -2782,6 +3193,8 @@ function menuIcon(name) {
       const send = async (override) => {
         const current = STORES[cli].get();
         const text = override ? String(override.text ?? '') : String(current.input || '').trim();
+        const openuiMode = Boolean(override && override.openui);
+        const shownText = override && override.display ? String(override.display) : text;
         const pictures = override ? (override.pictures || []) : attachments.map((item) => item.dataUrl);
         if (!text && !pictures.length) return;
         // While a CLI is running, a new message waits in the queue instead of
@@ -2811,10 +3224,10 @@ function menuIcon(name) {
         setAttachments([]);
         store.patchThread((thread) => ({
           ...thread,
-          title: thread.title || prompt.slice(0, 80),
+          title: thread.title || shownText.slice(0, 80),
           messages: [
             ...thread.messages,
-            { role: 'user', text, tools: [], images: pictures },
+            { role: 'user', text: shownText, tools: [], images: pictures },
             { role: 'assistant', text: '', tools: [], error: '', done: false, startedAt: Date.now() },
           ],
         }));
@@ -2828,6 +3241,7 @@ function menuIcon(name) {
             body: JSON.stringify({
               cli,
               prompt,
+              openui: openuiMode || undefined,
               sessionId,
               history,
               model: current.model.trim() || undefined,
@@ -2898,6 +3312,13 @@ function menuIcon(name) {
                 usage: event.usage ?? message.usage,
               }));
               else if (event.kind === 'usage') patchLast((message) => ({ ...message, usage: event.usage }));
+              // 本轮产物：服务端按 mtime 在这一轮新写/改过的文件里挑的卡片（点开即看）。
+              else if (event.kind === 'artifacts') patchLast((message) => ({
+                ...message,
+                artifacts: (Array.isArray(event.items) ? event.items : [])
+                  .filter((item) => item && typeof item.path === 'string')
+                  .slice(0, 12),
+              }));
               else if (event.kind === 'done') patchLast((message) => ({ ...message, done: true, endedAt: Date.now() }));
             }
           }
@@ -3468,9 +3889,17 @@ function menuIcon(name) {
             }, text))),
           h('div', { className: 'ap-empty-tip' },
             'Enter 发送 · Shift+Enter 换行 · 输入 /help 看面板命令'))
-        : messages.map((message, index) => h('div', {
+        : messages.map((message, index) => {
+          // OpenUI 卡片（2026-12-16 试点）：回答定稿后若含 OpenUI Lang，就画成卡片，正文里不再重复源码。
+          const openuiBlocks = message.role === 'assistant' && message.done ? collectOpenUILang(message.text) : [];
+          const viewText = openuiBlocks.length ? stripOpenUILang(message.text) : message.text;
+          // 本轮产物（服务端发来的 artifacts 事件）里，已经在正文里提到过的（会由 ArtifactList 画）不重复画。
+          const turnArtifacts = message.role === 'assistant' && Array.isArray(message.artifacts)
+            ? message.artifacts.filter((item) => item && typeof item.path === 'string' && item.path && !isNoiseTurnArtifact(item.path) && !collectArtifactPaths(viewText).includes(item.path))
+            : [];
+          return h('div', {
           key: index,
-          className: `ap-turn${message.role === 'user' ? ' is-user' : ''}`,
+          className: `ap-turn${message.role === 'user' ? ' is-user' : ''}${openuiBlocks.length ? ' has-openui' : ''}`,
           'data-user': message.role === 'user' ? '1' : '0',
         },
         h('div', { className: 'ap-col' },
@@ -3509,18 +3938,27 @@ function menuIcon(name) {
                 })))
               : null,
             message.text)
-          : message.text
+          : viewText
             // The message still streaming is re-parsed every chunk anyway; finished
             // ones come from cache so they keep their DOM and stop reflowing.
             ? h('div', { className: 'ap-md' },
               index === messages.length - 1 && !message.done
-                ? renderMarkdown(message.text)
-                : renderMarkdownCached(message.text))
-            : (message.done || busy ? '' : h('span', { style: { opacity: 0.6 } }, '…'))),
+                ? renderMarkdown(viewText)
+                : renderMarkdownCached(viewText))
+            : (openuiBlocks.length ? null : (message.done || busy ? '' : h('span', { style: { opacity: 0.6 } }, '…')))),
         // Deliverables: whatever files the answer points at become cards.
         message.role === 'assistant' && message.text
           ? h(ArtifactList, { text: message.text })
           : null,
+        // 本轮产物：这一轮在 agent 工作目录里新写/改过的文件 → 可直接点开的交付物卡片。
+        turnArtifacts.length ? h(TurnArtifacts, { items: turnArtifacts }) : null,
+        // OpenUI Lang → 官方渲染器画成可交互卡片（定稿后才画，流式期间仍显示原文）。
+        openuiBlocks.map((lang, blockIndex) => h(OpenUIBlock, {
+          key: `openui-${blockIndex}`,
+          lang,
+          // 卡片按钮回传的话带 `/openui ` 前缀填进输入框：回车后仍走卡片模式（命令被面板接住，不会发给 CLI 字面量）。
+          onAsk: (text) => { store.set({ input: `/openui ${text}` }); try { inputRef.current && inputRef.current.focus(); } catch (e) { /* focus is best effort */ } },
+        })),
         // Cost is metadata, not the answer: keep it outside the bubble.
         message.cost
           ? h('div', { className: 'ap-foot' }, `成本 ≈ $${Number(message.cost).toFixed(4)}`)
@@ -3545,7 +3983,7 @@ function menuIcon(name) {
               title: '复制这条回答',
               'aria-label': '复制',
             }, turnActionIcon('copy')))
-          : null)))),
+          : null))})),
 
       showJump
         ? h('button', { className: 'ap-jump', onClick: jumpToBottom }, '↓ 有新的内容')

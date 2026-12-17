@@ -30,7 +30,7 @@ export const DEFAULT_HUB = [
     apiKeyEnv: 'VECTIDE_API_KEY',
     openaiBaseUrl: 'https://vectide.cn/v1',
     anthropicBaseUrl: 'https://vectide.cn',
-    models: ['deepseek-v4.1-flash-1017'],
+    models: ['deepseek-v4.1-flash-1214'],
   },
   {
     key: 'teleai',
@@ -49,7 +49,154 @@ export const DEFAULT_HUB = [
  */
 export const HUB_CLIS = ['claude', 'codex', 'hermes', 'pi', 'openclaw', 'opencode']
 
+/**
+ * 统一内部 API 路由（new-api 等网关）：面板配置里写了 `router.baseUrl` 时，
+ * 模型中心变成**一条通道**——模型目录实时取自路由的 /v1/models，路由后台
+ * 添加/作废模型，七家下拉跟着变；真 key 只存在路由里，各家配置只引用
+ * 路由令牌的环境变量名（默认 LLM_ROUTER_KEY，值在 DSH 凭据库）。
+ * 不配 router 时行为与旧版完全一致（三条通道直连），开源用户不受影响。
+ */
+const ROUTER_CACHE = { at: 0, models: [] }
+
+export function routerConfig(config) {
+  const raw = config?.router ?? {}
+  const baseUrl = String(raw.baseUrl ?? '').trim().replace(/\/+$/, '')
+  const tokenEnv = String(raw.tokenEnv ?? '').trim() || 'LLM_ROUTER_KEY'
+  return { baseUrl, tokenEnv, enabled: Boolean(baseUrl) }
+}
+
+/** 拉路由模型目录（5 秒缓存；失败保留上一份目录，绝不清空）。 */
+export async function refreshRouterCatalog(config, maxAgeMs = 5000) {
+  const { baseUrl, tokenEnv, enabled } = routerConfig(config)
+  if (!enabled) return []
+  if (ROUTER_CACHE.models.length > 0 && Date.now() - ROUTER_CACHE.at < maxAgeMs) return ROUTER_CACHE.models
+  try {
+    const token = credentialValue(tokenEnv)
+    const res = await fetch(`${baseUrl}/v1/models`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(4000),
+    })
+    const data = await res.json()
+    const ids = (Array.isArray(data?.data) ? data.data : [])
+      .map((m) => String(m?.id ?? '').trim()).filter(Boolean)
+    if (ids.length > 0) {
+      ROUTER_CACHE.at = Date.now()
+      ROUTER_CACHE.models = [...new Set(ids)]
+    }
+  } catch { /* 路由不可达：沿用上一份目录 */ }
+  return ROUTER_CACHE.models
+}
+
+/**
+ * 路由目录 → 四家 CLI 的静态模型表（pi / openclaw / opencode / hermes）。
+ * 这四家要求模型必须列在自己配置的 provider 模型表里才认，所以目录一变就把
+ * router provider 的 models 段同步一次（其它键原样；首次写前留固定备份）。
+ * ★ 这是 D12「不写别家配置」的唯一例外（D14）：只写 router provider 的模型表，
+ * 源是路由目录 —— 用户口径「新 API 只进路由，所有人同步」。
+ */
+let LAST_SYNCED_SIG = ''
+function backupOnce(file) {
+  try {
+    const target = `${file}.bak-pre-router-sync`
+    if (fs.existsSync(file) && !fs.existsSync(target)) fs.copyFileSync(file, target)
+  } catch { /* best effort */ }
+}
+export function syncRouterModels(config) {
+  const router = routerConfig(config)
+  if (!router.enabled || ROUTER_CACHE.models.length === 0) return { skipped: 'no-router' }
+  const models = [...ROUTER_CACHE.models]
+  const sig = models.join(',')
+  if (sig === LAST_SYNCED_SIG) return { skipped: 'unchanged' }
+  const report = []
+  // pi: models.json 的 providers.router.models
+  try {
+    const file = path.join(os.homedir(), '.pi', 'agent', 'models.json')
+    const data = readJson(file)
+    if (data?.providers?.router) {
+      data.providers.router.models = models.map((id) => ({ id, name: id, reasoning: true, input: ['text'], contextWindow: ctxOf(id) }))
+      backupOnce(file)
+      fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+      report.push({ cli: 'pi', ok: true })
+    } else report.push({ cli: 'pi', skipped: 'no-router-provider' })
+  } catch (error) { report.push({ cli: 'pi', ok: false, error: String(error?.message ?? error) }) }
+  // openclaw: models.providers.router.models（默认模型失效时回落目录第一项）
+  try {
+    const file = path.join(os.homedir(), '.openclaw', 'openclaw.json')
+    const data = readJson(file)
+    if (data?.models?.providers?.router) {
+      data.models.providers.router.models = models.map((id) => ({ id, name: id, api: 'openai-completions', reasoning: true, contextWindow: ctxOf(id) }))
+      const cur = String(data.agents?.defaults?.model ?? '')
+      if (cur.startsWith('router/') && !models.includes(cur.slice('router/'.length))) {
+        data.agents.defaults.model = `router/${models[0]}`
+      }
+      backupOnce(file)
+      fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+      report.push({ cli: 'openclaw', ok: true })
+    } else report.push({ cli: 'openclaw', skipped: 'no-router-provider' })
+  } catch (error) { report.push({ cli: 'openclaw', ok: false, error: String(error?.message ?? error) }) }
+  // opencode: provider.router.models
+  try {
+    const file = path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc')
+    const data = readJson(file)
+    if (data?.provider?.router) {
+      data.provider.router.models = Object.fromEntries(models.map((id) => [id, { name: id, limit: { context: ctxOf(id) } }]))
+      const cur = String(data.model ?? '')
+      if (cur.startsWith('router/') && !models.includes(cur.slice('router/'.length))) data.model = `router/${models[0]}`
+      backupOnce(file)
+      fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+      report.push({ cli: 'opencode', ok: true })
+    } else report.push({ cli: 'opencode', skipped: 'no-router-provider' })
+  } catch (error) { report.push({ cli: 'opencode', ok: false, error: String(error?.message ?? error) }) }
+  // hermes: config.yaml 只改 router provider 块内的 models 子段与 default_model
+  try {
+    const root = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'hermes')
+    const file = path.join(root, 'config.yaml')
+    const lines = fs.readFileSync(file, 'utf8').split('\n')
+    const start = lines.findIndex((l) => /^  router:\s*$/.test(l))
+    if (start < 0) { report.push({ cli: 'hermes', skipped: 'no-router-provider' }) }
+    else {
+      let end = lines.length
+      for (let i = start + 1; i < lines.length; i += 1) {
+        if (/^  \S/.test(lines[i]) || /^\S/.test(lines[i])) { end = i; break }
+      }
+      const block = lines.slice(start, end)
+      const mi = block.findIndex((l) => /^    models:\s*$/.test(l))
+      if (mi < 0) { report.push({ cli: 'hermes', skipped: 'no-models-block' }) }
+      else {
+        let me = block.length
+        for (let i = mi + 1; i < block.length; i += 1) {
+          if (/^    \S/.test(block[i])) { me = i; break }
+        }
+        const entries = models.flatMap((id) => [`      ${id}:`, `        context_length: ${ctxOf(id)}`])
+        const nextBlock = [...block.slice(0, mi + 1), ...entries, ...block.slice(me)]
+        const di = nextBlock.findIndex((l) => /^    default_model:\s*/.test(l))
+        if (di >= 0) {
+          const cur = nextBlock[di].replace(/^    default_model:\s*/, '').trim()
+          if (!models.includes(cur)) nextBlock[di] = `    default_model: ${models[0]}`
+        }
+        const next = [...lines.slice(0, start), ...nextBlock, ...lines.slice(end)]
+        backupOnce(file)
+        fs.writeFileSync(file, next.join('\n'), 'utf8')
+        report.push({ cli: 'hermes', ok: true })
+      }
+    }
+  } catch (error) { report.push({ cli: 'hermes', ok: false, error: String(error?.message ?? error) }) }
+  LAST_SYNCED_SIG = sig
+  return { ok: true, changed: true, count: models.length, report }
+}
+
 export function hubProviders(config) {
+  const router = routerConfig(config)
+  if (router.enabled && ROUTER_CACHE.models.length > 0) {
+    return [{
+      key: 'router',
+      label: 'LLM Router',
+      apiKeyEnv: router.tokenEnv,
+      openaiBaseUrl: `${router.baseUrl}/v1`,
+      anthropicBaseUrl: router.baseUrl,
+      models: [...ROUTER_CACHE.models],
+    }]
+  }
   const list = Array.isArray(config?.modelHub) && config.modelHub.length > 0
     ? config.modelHub
     : DEFAULT_HUB
@@ -112,6 +259,11 @@ function readJson(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
 }
 
+/** 上下文窗口声明：MiniMax 真实窗口 200K，其余统一 500K（2026-12-16 用户口径）。 */
+function ctxOf(id) {
+  return String(id).startsWith('MiniMax') ? 204800 : 500000
+}
+
 /** pi: `models.json` 的 providers 段由模型中心生成（其它键原样保留）。 */
 function syncPi(hub) {
   const file = path.join(os.homedir(), '.pi', 'agent', 'models.json')
@@ -122,7 +274,7 @@ function syncPi(hub) {
       baseUrl: provider.key === 'teleai' ? provider.openaiBaseUrl : (provider.anthropicBaseUrl || provider.openaiBaseUrl),
       api: provider.key === 'teleai' ? 'openai-completions' : 'anthropic-messages',
       apiKey: `$${provider.apiKeyEnv}`,
-      models: provider.models.map((id) => ({ id, name: id, reasoning: true, input: ['text'] })),
+      models: provider.models.map((id) => ({ id, name: id, reasoning: true, input: ['text'], contextWindow: ctxOf(id) })),
     }
   }
   data.providers = providers
@@ -146,7 +298,7 @@ function syncOpenclaw(hub) {
     // secret 引用」，整轮直接报 `SECRET_SURFACE_UNAVAILABLE`（2026-12-08 实测，
     // 升级到 2026.12.4 后才暴露）。
     apiKey: `\${${provider.apiKeyEnv}}`,
-    models: provider.models.map((id) => ({ id, name: id, api: 'openai-completions', reasoning: true })),
+    models: provider.models.map((id) => ({ id, name: id, api: 'openai-completions', reasoning: true, contextWindow: ctxOf(id) })),
   }]))
   const saved = backup(file, 'modelhub')
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
@@ -161,7 +313,7 @@ function syncOpencode(hub) {
     npm: '@ai-sdk/openai-compatible',
     name: provider.label,
     options: { baseURL: provider.openaiBaseUrl, apiKey: `{env:${provider.apiKeyEnv}}` },
-    models: Object.fromEntries(provider.models.map((id) => [id, { name: id }])),
+    models: Object.fromEntries(provider.models.map((id) => [id, { name: id, limit: { context: ctxOf(id) } }])),
   }]))
   const saved = backup(file, 'modelhub')
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')

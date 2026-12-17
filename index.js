@@ -21,9 +21,9 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { AGENTS, probe as probeAgents, resolveShim, effectiveCwd } from './discover.js'
-import { registerArtifactRoutes } from './artifacts.js'
+import { registerArtifactRoutes, classifyArtifact, isDeniedName, isDeniedSegment, isNoiseArtifactDir, isNoiseArtifactFile } from './artifacts.js'
 import {
-  HUB_CLIS, applyClaude, credentialValue, hubOptions, hubProviderOf, hubProviders, syncModelHub,
+  HUB_CLIS, applyClaude, credentialValue, hubOptions, hubProviderOf, hubProviders, refreshRouterCatalog, syncModelHub, syncRouterModels,
 } from './model-hub.js'
 
 // node-pty is a native addon installed into this package's own node_modules; it
@@ -773,6 +773,32 @@ function withPersona(cli, prompt, config) {
   return block ? `${block}${prompt}` : prompt
 }
 
+/**
+ * OpenUI 卡片回答（2026-12-16 试点）：面板里发 `/openui 问题` 时，服务端在这条提示词
+ * 前面接上**官方的 openui-lang 系统提示**（static/openui-prompt.txt = 用
+ * @openuidev/lang-core 的 generateSystemPrompt 对 openuiChatLibrary 原样生成），
+ * 模型据此只回 OpenUI Lang；面板前端再把 Lang 交给官方 browser-bundle 渲染成卡片。
+ * ★ 提示词是照「系统提示」写的，这里只能当用户消息前缀塞进去 —— CLI 自己还有一层
+ *   系统提示，实测模型仍会照做（输出纯 Lang 或包一层 ```openui 围栏，前端两种都认）。
+ * ★ hermes 的 `-q 提示词` 与 openclaw 的 `-m 提示词` 把提示词放命令行参数里，Windows
+ *   命令行上限 32767 字符，47KB 的官方提示放不下 ⇒ 这两家这一轮直接拒绝并说清楚。
+ */
+const OPENUI_ARGV_LIMIT_CLIS = new Set(['hermes', 'openclaw'])
+let OPENUI_PROMPT_CACHED = null
+function openuiPromptText() {
+  if (OPENUI_PROMPT_CACHED !== null) return OPENUI_PROMPT_CACHED
+  try {
+    OPENUI_PROMPT_CACHED = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'static', 'openui-prompt.txt'), 'utf8')
+  } catch { OPENUI_PROMPT_CACHED = '' }
+  return OPENUI_PROMPT_CACHED
+}
+function withOpenUI(prompt) {
+  const sys = openuiPromptText()
+  const tail = '## 本次回答\n严格遵守上面 openui-lang 的全部规则：你的**最终回复必须只包含 openui-lang 代码**（不要 markdown 围栏、不要解释文字、不要附加说明）。用一张卡片回答下面的问题。\n\n用户的问题：'
+  if (!sys) return `【OpenUI 卡片回答】本轮请用 OpenUI Lang（openui-lang）回答，只输出 openui-lang 代码，不要 markdown 围栏、不要解释。\n\n${tail}${prompt}`
+  return `${sys}\n\n---\n\n${tail}${prompt}`
+}
+
 /** Learn the port we are served on — the bot scheduler calls our own /chat. */function learnPort(req) {
   const match = /:(\d+)$/.exec(String(req.headers?.host ?? ''))
   if (match) SELF_PORT = match[1]
@@ -1263,6 +1289,52 @@ export function collectWorkspaceChanges(cwd, sinceMs, limit = 12) {
     } catch { /* unreadable or binary: skip it rather than fail the round */ }
   }
   return changes
+}
+
+/**
+ * 本轮产物：这一轮里 agent 在工作目录里**新写或改过**的文件（按修改时间筛）。
+ * 给面板的「本轮产物」卡片用 —— agent 不必在回答里写出绝对路径，用户也能像
+ * 点交付物卡片那样点开就看到。只挑白名单里的普通文件（artifacts.js 的扩展名表 /
+ * 敏感名同样受管）；跳过依赖、版本库等目录；超过该类大小上限的不要。
+ * 2026-12-16 用户「最想要的就是这种交付物，我可以直接点击就能看到」。
+ */
+// 2026-12-17 用户「怎么不相关的给了产物列表了」：只按 mtime 筛时，codex 在小说项目里跑一轮
+// （18:28–18:40）把追踪底账、角色状态卡、写手提示词等内部工作文件全当成「本轮产物」发了出去
+// （实测 10 条里 9 条是这类），把对话淹了。噪音口径（隐藏目录 / 状态账本 / 提示词 / 备份临时）
+// 与产物抽屉的列表共用 artifacts.js 的 isNoiseArtifactDir / isNoiseArtifactFile。
+export function collectTurnArtifacts(cwd, sinceMs, limit = 10) {
+  const out = []
+  if (!cwd || !sinceMs) return out
+  const started = sinceMs - 1500
+  let visited = 0
+  const stack = [{ dir: cwd, depth: 0 }]
+  while (stack.length && visited < 6000) {
+    const { dir, depth } = stack.pop()
+    let entries
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      visited += 1
+      if (visited > 6000) break
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) {
+        if (depth < 5 && !isNoiseArtifactDir(entry.name) && !isDeniedSegment(entry.name)) {
+          stack.push({ dir: full, depth: depth + 1 })
+        }
+        continue
+      }
+      if (!entry.isFile()) continue
+      if (isNoiseArtifactFile(entry.name)) continue
+      let stat
+      try { stat = fs.statSync(full) } catch { continue }
+      if (stat.mtimeMs < started) continue
+      if (isDeniedName(entry.name)) continue
+      const info = classifyArtifact(full)
+      if (!info || stat.size > info.maxBytes || stat.size === 0) continue
+      out.push({ path: full, kind: info.kind, size: stat.size, mtime: Math.round(stat.mtimeMs) })
+    }
+  }
+  out.sort((a, b) => b.mtime - a.mtime)
+  return out.slice(0, limit)
 }
 
 /** Replay past turns into one prompt (codex fallback when there is no thread to resume). */
@@ -1973,6 +2045,23 @@ export function apply(ctx, rawConfig = {}) {
   // 内置默认（空）< 本机配置 ~/.dsh/ai-panel-config.json < 面板配置页（rawConfig）。
   const localConfig = readLocalConfig()
   const config = { ...DEFAULTS, ...localConfig, ...(rawConfig ?? {}) }
+  // 统一路由：拉目录 + 目录变化时同步四家静态模型表（D14）。
+  async function refreshRouter(cfg) {
+    await refreshRouterCatalog(cfg)
+    try {
+      const synced = syncRouterModels(cfg)
+      // openclaw 网关启动时才读配置：模型表真变了就后台重启一次。
+      // ★ 用系统安装的 node（E25：DSH runtime node 跑 gateway restart 会挂起）。
+      if (synced?.changed && synced.report?.some((x) => x.cli === 'openclaw' && x.ok)) {
+        const sysNode = ['C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files (x86)\\nodejs\\node.exe']
+          .find((file) => { try { return fs.existsSync(file) } catch { return false } }) ?? nodeForPty()
+        const child = spawn(sysNode, [resolveOpenclawEntry(cfg), 'gateway', 'restart'], { detached: true, stdio: 'ignore' })
+        child.unref()
+      }
+    } catch (error) { log(`路由模型表同步失败：${String(error?.message ?? error)}`) }
+  }
+  // 启动即拉一次（router 未配置时是空操作）。
+  refreshRouter(config)
   // An older patch file still says `timeoutMs: 180000`: read it as the idle
   // window, never as a cap on the run (that is what showed a false timeout).
   if (rawConfig?.idleTimeoutMs == null && Number(rawConfig?.timeoutMs) > 0) {
@@ -2087,8 +2176,10 @@ export function apply(ctx, rawConfig = {}) {
       }
       const cli = String(body.cli ?? '').trim()
       const prompt = String(body.prompt ?? '').trim()
+      // `/openui 问题` ⇒ 带官方 openui-lang 系统提示，要求模型只回 OpenUI Lang（试点）。
+      const openuiMode = body.openui === true
       // L3: every outgoing prompt carries this bot's role and its long-term memory.
-      const outgoing = withPersona(cli, prompt, config)
+      const outgoing = withPersona(cli, openuiMode ? withOpenUI(prompt) : prompt, config)
       if (cli !== 'claude' && cli !== 'codex' && cli !== 'hermes' && cli !== 'pi' && cli !== 'openclaw' && cli !== 'opencode' && cli !== 'mcode') {
         res.statusCode = 400
         res.setHeader('content-type', 'application/json')
@@ -2101,6 +2192,14 @@ export function apply(ctx, rawConfig = {}) {
         res.end(JSON.stringify({ ok: false, error: 'prompt is required' }))
         return
       }
+      if (openuiMode && OPENUI_ARGV_LIMIT_CLIS.has(cli)) {
+        res.statusCode = 400
+        res.setHeader('content-type', 'application/json')
+        res.end(JSON.stringify({ ok: false, error: `${cli} 把提示词放命令行参数里，Windows 命令行装不下 OpenUI 的 47KB 系统提示；/openui 试点暂只支持 claude / codex / pi / opencode / mcode` }))
+        return
+      }
+      // 统一路由：发车前现拉模型目录 —— 后台加删模型，这一轮就看得见。
+      await refreshRouter(config)
       const exe = cli === 'claude' ? config.claudePath
         : cli === 'hermes' ? config.hermesPath
           : cli === 'pi' ? config.piPath
@@ -2255,10 +2354,10 @@ export function apply(ctx, rawConfig = {}) {
           send({ kind: 'session', id: '' })
         }
       }
-      // Pi has both a global and a China MiniMax provider; a global key would be
-      // picked first and rejected, so pin an explicit provider/model unless the
-      // user chose one. DeepSeek on vectide is the primary; MiniMax is the spare.
-      if (cli === 'pi' && !model) modelArgs.push('--model', 'vectide/deepseek-v4.1-flash-1017')
+      // ★ 2026-12-16：这里曾硬编码 `--model vectide/deepseek-v4.1-flash-1017`（当年 pi 同时
+      //   配了国内外两家 MiniMax，怕它先挑到国际站的 key）。现在 pi 走统一路由、只启用
+      //   `router/*`，它自己的 settings.json 里 defaultModel 就是唯一真源（D12）——
+      //   没选模型时不传 --model，让 pi 用它自己的默认；硬编码只会把已作废的 1017 又带回来。
       // codex picks its provider globally in config.toml, so a model that lives
       // on another provider needs the provider named on the command line; the
       // catalogue says which, and whether that provider chokes on the built-in
@@ -3000,6 +3099,12 @@ export function apply(ctx, rawConfig = {}) {
         } else {
           stat.lastError = null
         }
+        // 本轮产物（2026-12-16）：「交付物点开就能看」——这一轮在 agent 工作目录里新写/改过的文件
+        // 自动作为卡片发给客户端（不必等 agent 在回答里写出绝对路径）。
+        try {
+          const made = collectTurnArtifacts(cwd, startedAt)
+          if (made.length) send({ kind: 'artifacts', items: made })
+        } catch { /* best effort: never fail the turn for this */ }
         stat.lastAt = Date.now()
         stat.lastMs = Date.now() - startedStat
         send({ kind: 'done', code })
@@ -3515,7 +3620,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/models',
-    handler: (req, res) => {
+    handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = url.searchParams.get('cli')
       const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' ? raw : 'claude'
@@ -3531,6 +3636,7 @@ const TERM_GEOM = { value: null, recent: [] }
         const running = alive
           ? { running: true, seconds: Math.round((Date.now() - (child.panelStartedAt ?? Date.now())) / 1000) }
           : { running: false, seconds: 0 }
+        await refreshRouter(config)
         res.end(JSON.stringify({ ok: true, running, ...cliModels(cli, { codexPath: config.codexPath, cwd, config }) }))
       } catch (error) {
         res.end(JSON.stringify({ ok: false, error: error.message }))
@@ -3566,6 +3672,7 @@ const TERM_GEOM = { value: null, recent: [] }
           return
         }
         const cwdResolved = resolveCwd(config, cli, body.cwd)
+        await refreshRouter(config)
         const written = setCliModel(cli, model, { codexPath: config.codexPath, cwd: cwdResolved, config })
         res.statusCode = 200
         res.end(JSON.stringify({
@@ -3796,19 +3903,23 @@ const TERM_GEOM = { value: null, recent: [] }
   }), 'ai-panel: session route')
 
   // ---------------------------------------------------------------- terminal
-  // GET /dsh-ai-panel/static/xterm.js|css  — the vendored terminal renderer.
+  // GET /dsh-ai-panel/static?file=xterm.js|css  — the vendored terminal renderer.
+  // 同一个路由也发 OpenUI 桌面卡片要用的三件静态资源（2026-12-16 试点）：
+  //   openui-bundle.min.js / openui-styles.css  —— 官方 @openuidev/browser-bundle@0.2.4 的 dist（原样未改）
+  //   openui-frame.html —— 包住 Renderer 的小画框页（面板用 sandbox="allow-scripts" 的 iframe 引它）
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/static',
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const name = path.basename(url.searchParams.get('file') ?? '')
-      if (!/^(xterm|addon-fit)\.(js|css)$/.test(name)) { res.statusCode = 404; res.end('not found'); return }
+      if (!/^(xterm|addon-fit)\.(js|css)$/.test(name) && !/^openui-(bundle\.min\.js|styles\.css|frame\.html)$/.test(name)) { res.statusCode = 404; res.end('not found'); return }
       const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'static', name)
       try {
         const body = fs.readFileSync(file)
-        res.setHeader('content-type', name.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/javascript; charset=utf-8')
-        res.setHeader('cache-control', 'public, max-age=86400')
+        res.setHeader('content-type', name.endsWith('.css') ? 'text/css; charset=utf-8' : name.endsWith('.html') ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8')
+        // OpenUI 画框页会随版本调（量高逻辑），不缓存；两个 3MB 的资源照旧长缓存。
+        res.setHeader('cache-control', name.endsWith('.html') ? 'no-store' : 'public, max-age=86400')
         res.end(body)
       } catch { res.statusCode = 404; res.end('not found') }
     },

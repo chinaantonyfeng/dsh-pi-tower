@@ -9,9 +9,14 @@
 |---|---|---|
 | `static/xterm.js`、`static/xterm.css` | [@xterm/xterm](https://github.com/xtermjs/xterm.js) 6.0.0 的压缩产物 | MIT，版权归 The xterm.js authors 所有 |
 | `static/addon-fit.js` | [@xterm/addon-fit](https://github.com/xtermjs/xterm.js) 0.11.0 的压缩产物 | MIT，版权归 The xterm.js authors 所有 |
+| `static/openui-bundle.min.js`、`static/openui-styles.css` | [@openuidev/browser-bundle](https://github.com/thesysdev/openui) 0.2.4 的浏览器渲染包与样式 | MIT，版权归 Thesys / OpenUI contributors 所有 |
+| `static/openui-prompt.txt` | OpenUI 官方 openui-lang 系统提示（由 `@openuidev/lang-core` 1.3.0 的提示词生成器 / openuiChatLibrary 生成） | MIT，版权归 Thesys / OpenUI contributors 所有 |
 
 MIT 许可要求在再分发时保留版权与许可声明；上述文件经过压缩，原始版权头已不可见，
-因此在此处集中声明。许可全文见 <https://github.com/xtermjs/xterm.js/blob/master/LICENSE>。
+因此在此处集中声明。xterm 许可全文见 <https://github.com/xtermjs/xterm.js/blob/master/LICENSE>；
+OpenUI 许可全文见 <https://github.com/thesysdev/openui/blob/main/LICENSE>。
+`static/openui-frame.html` 是本项目自己写的承载画框（不含上述第三方代码），用于 `/openui` 试验功能；
+该功能默认不启用，不使用时这些静态文件不会加载。
 
 ## 2. 安装时由 npm 拉取的依赖（不随仓库分发）
 
