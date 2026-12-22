@@ -25,6 +25,11 @@ import { registerArtifactRoutes, classifyArtifact, isDeniedName, isDeniedSegment
 import {
   HUB_CLIS, applyClaude, credentialValue, hubOptions, hubProviderOf, hubProviders, refreshRouterCatalog, syncModelHub, syncRouterModels,
 } from './model-hub.js'
+import {
+  HUB_SEATS, HUB_SEAT_KEYS, MCODE_DIRECT, PROTOCOLS, hubSnapshot, saveChannel, deleteChannel,
+  saveModel, deleteModel, saveSeatAssignment, ensureHubSeats, hubSeatToken, routerTokenEnv,
+  readHubState, forgetSeatToken, hubBase,
+} from './hub-admin.js'
 
 // node-pty is a native addon installed into this package's own node_modules; it
 // is optional so a missing build degrades to "terminal tab unavailable" instead
@@ -228,6 +233,9 @@ function ptySpecRaw(cli, config, session) {
       const value = credentialValue(provider.apiKeyEnv)
       if (value) base[provider.apiKeyEnv] = value
     }
+    // 模型枢纽模式：每席用自己的 apihub 令牌（覆盖共享 LLM_ROUTER_KEY）。
+    const seatTok = hubSeatToken(cli)
+    if (seatTok) base[routerTokenEnv(config)] = seatTok
   }
   // Carrying the panel's session id into the TUI is what makes the terminal
   // pick up where the chat left off instead of starting a blank conversation.
@@ -250,7 +258,11 @@ function ptySpecRaw(cli, config, session) {
     const key = minimaxKey(config)
     if (key && !env.MINIMAX_API_KEY) env.MINIMAX_API_KEY = key
     // `codex resume <id>` is the TUI's own way back into a session.
-    return { file: config.codexPath, args: resume ? ['resume', resume] : [], env }
+    // ★ 2026-12-20：不要走 Codex 0.177 的共享 managed daemon。daemon 在 TUI
+    //   退出后还会把线程保留 ~74 秒（日志实测），这期间聊天 resume 同一线程
+    //   会撞 "already has an active writer"；--no-daemon 让终端进程自己持有
+    //   写锁、退出即释放。终端与对话仍然指向同一个线程。
+    return { file: config.codexPath, args: ['--no-daemon', ...(resume ? ['resume', resume] : [])], env }
   }
   if (cli === 'hermes') {
     return {
@@ -481,6 +493,8 @@ async function ensureGateway(config, entry) {
       const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
       const key = minimaxKey(config)
       if (key && !env.MINIMAX_API_KEY) env.MINIMAX_API_KEY = key
+      const seatTok = hubSeatToken('openclaw')
+      if (seatTok) env[routerTokenEnv(config)] = seatTok
       let spawned = null
       // A detached daemon with no stdio at all behaves differently from one with a
       // pipe, so give it a log file: same thing the CLI does, and the file is how
@@ -1064,7 +1078,7 @@ function approvalMcpSetup(turnId, req) {
 function friendlyCliFailure(text) {
   const raw = String(text ?? '')
   if (/already has an active writer|thread-store conflict/i.test(raw)) {
-    return 'codex 的那个会话还被另一个 codex 进程占着（上一次的进程没退干净）。等它退出后重发即可；反复出现的话，先在任务管理器里结束残留的 codex 进程。'
+    return '这个 Codex 会话正被另一个 Codex 客户端占用（多半是开着的终端页签，或外部终端里的 codex resume）。请先退出那个终端/等它这一轮结束再重试；对话记录都还在同一个会话里，不会另开新会话。'
   }
   if (/Another OpenClaw process is using your data/i.test(raw)) {
     return 'openclaw 的数据目录正被另一个 openclaw 进程占着——它的状态库同一时间只允许一个进程用。多半是上一轮还没真正退出：等它结束再发，或到任务管理器里结束残留的 openclaw（DeepSeek Harness.exe）进程。'
@@ -1445,24 +1459,149 @@ export function codexSessionProvider(home, sessionId) {
   const cached = CODEX_ROLLOUT_PROVIDER.get(id)
   if (cached !== undefined) return cached
   let found = ''
-  const walk = (dir) => {
-    let entries
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return false }
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) { if (walk(full)) return true; continue }
-      if (!entry.name.startsWith('rollout-') || !entry.name.includes(id)) continue
-      try {
-        const head = fs.readFileSync(full, 'utf8').split('\n', 1)[0]
-        const provider = JSON.parse(head)?.payload?.model_provider
-        if (typeof provider === 'string' && provider) { found = provider; return true }
-      } catch { /* unreadable rollout: keep looking */ }
-    }
-    return false
+  const file = findCodexRollout(home, id)
+  if (file) {
+    try {
+      const head = fs.readFileSync(file, 'utf8').split('\n', 1)[0]
+      const provider = JSON.parse(head)?.payload?.model_provider
+      if (typeof provider === 'string') found = provider
+    } catch { /* unreadable rollout */ }
   }
-  walk(path.join(home, 'sessions'))
   CODEX_ROLLOUT_PROVIDER.set(id, found)
   return found
+}
+
+/** Locate one Codex rollout file (`sessions/YYYY/MM/DD/rollout-…-<id>.jsonl`). */
+export function findCodexRollout(home, sessionId) {
+  const id = String(sessionId ?? '').trim()
+  if (!id || !home) return ''
+  let found = ''
+  let newest = -1
+  const walk = (dir) => {
+    let entries
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) { walk(full); continue }
+      if (!entry.name.startsWith('rollout-') || !entry.name.endsWith('.jsonl') || !entry.name.includes(id)) continue
+      try {
+        const stamp = fs.statSync(full).mtimeMs
+        if (stamp > newest) { newest = stamp; found = full }
+      } catch { /* raced with cleanup: ignore */ }
+    }
+  }
+  walk(path.join(home, 'sessions'))
+  return found
+}
+
+/**
+ * A brand-new interactive Codex terminal creates its own thread id. When the
+ * panel thread had no session yet (chat never sent), adopt the rollout that
+ * appeared after the PTY spawned, so the UI can follow the terminal from its
+ * very first turn. Match both spawn time and cwd so an unrelated session is
+ * never adopted.
+ */
+export function findNewCodexRollout(home, cwd, sinceMs) {
+  if (!home) return ''
+  const wanted = path.resolve(String(cwd ?? ''))
+  const same = (value) => {
+    try { return path.resolve(String(value ?? '')).toLowerCase() === wanted.toLowerCase() } catch { return false }
+  }
+  let found = ''
+  let newest = 0
+  const walk = (dir) => {
+    let entries
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) { walk(full); continue }
+      if (!entry.name.startsWith('rollout-') || !entry.name.endsWith('.jsonl')) continue
+      try {
+        const stat = fs.statSync(full)
+        if (stat.mtimeMs < sinceMs - 1500 || stat.mtimeMs <= newest) continue
+        // session_meta carries base_instructions (tens of KB), so a small
+        // head would truncate the JSON and make a real rollout look invalid.
+        const head = readHead(full, 512 * 1024).split('\n', 1)[0]
+        const meta = JSON.parse(head)?.payload ?? {}
+        if (meta.cwd && !same(meta.cwd)) continue
+        const id = String(meta.session_id ?? meta.id ?? '').trim()
+        const fallback = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i.exec(entry.name)?.[1] ?? ''
+        if (id || fallback) { newest = stat.mtimeMs; found = id || fallback }
+      } catch { /* file still being written: try next tick */ }
+    }
+  }
+  walk(path.join(home, 'sessions'))
+  return found
+}
+
+/**
+ * Turn a Codex rollout into panel-shaped messages (user / assistant pairs).
+ *
+ * Codex writes one JSON object per line. The durable conversation is in
+ * `event_msg/item_completed`: `UserMessage` carries the prompt and `AgentMessage`
+ * carries each assistant text segment of that turn (several segments in one turn
+ * are shown as one bubble, joined by a blank line — exactly how the live stream
+ * appends them). Tool calls, reasoning, developer context and token counts are
+ * deliberately skipped. Only turns with a completed assistant message surface;
+ * an in-flight turn appears after its `task_complete`.
+ *
+ * Older panel turns replayed the whole transcript into the prompt (withHistory),
+ * so their UserMessage starts with history and ends with `\n\nUser: <prompt>`.
+ * We normalise that to the real prompt so it matches the bubble the UI already
+ * shows and does not get duplicated on sync.
+ */
+export function parseCodexTranscript(text, limit = 600) {
+  const messages = []
+  let pendingUser = null
+  let assistantText = ''
+  const flush = (completed) => {
+    if (completed && pendingUser && assistantText.trim()) {
+      messages.push(pendingUser, { role: 'assistant', text: assistantText.trim(), done: true })
+    } else if (completed && !pendingUser && assistantText.trim()) {
+      messages.push({ role: 'assistant', text: assistantText.trim(), done: true })
+    }
+    pendingUser = null
+    assistantText = ''
+  }
+  const partsText = (parts) => (Array.isArray(parts) ? parts : [])
+    .map((part) => (typeof part === 'string' ? part : (part?.text ?? part?.Text ?? '')))
+    .join('')
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let entry
+    try { entry = JSON.parse(trimmed) } catch { continue }
+    if (entry?.type !== 'event_msg') continue
+    const payload = entry.payload ?? {}
+    if (payload.type === 'task_started') { flush(false); continue }
+    if (payload.type === 'task_complete') { flush(true); continue }
+    if (payload.type !== 'item_completed') continue
+    const item = payload.item ?? {}
+    const raw = partsText(item.content).trim()
+    if (!raw) continue
+    if (item.type === 'UserMessage') {
+      let body = raw
+      const marker = '\n\nUser: '
+      const at = body.lastIndexOf(marker)
+      if (at >= 0) body = body.slice(at + marker.length).trim()
+      // The panel prepends its persona / memory reminder to every outgoing
+      // prompt (withPersona → `【记忆】…\n\n---\n\n<prompt>`). The chat bubble
+      // shows only the user's own text, so strip that wrapper when reading the
+      // rollout back; otherwise sync would think every turn is new.
+      if (/^(?:【记忆】|【角色】|【设定】|【面板补充】)/.test(body)) {
+        const sep = body.indexOf('\n\n---\n\n')
+        if (sep >= 0) body = body.slice(sep + '\n\n---\n\n'.length).trim()
+      }
+      if (!body) continue
+      // 一轮的正文只有在 task_complete 后才进入结果；半截回复不往 UI 里塞，
+      // 否则下次轮询文本变长，会被当成另一条 assistant 消息重复追加。
+      flush(false)
+      pendingUser = { role: 'user', text: body, done: true }
+    } else if (item.type === 'AgentMessage') {
+      assistantText = assistantText ? `${assistantText}\n\n${raw}` : raw
+    }
+  }
+  return messages.slice(-limit)
 }
 
 /** codex 现在的默认通道（`config.toml` 顶层 `model_provider`）。 */
@@ -1801,7 +1940,7 @@ export function setCliModel(cli, model, options = {}) {
     //   与发每一轮之前的那次写入是同一段代码，不会再出现两份口径。
     const hubChoice = hubProviderOf(options.config ?? {}, model)
     if (hubChoice) {
-      const applied = applyClaude(hubProviders(options.config ?? {}), options.config ?? {}, hubChoice.key, model)
+      const applied = applyClaude(hubProviders(options.config ?? {}), options.config ?? {}, hubChoice.key, model, { token: hubSeatToken('claude') })
       if (applied?.files?.length) {
         return {
           file: applied.files.map((item) => item.file).join('; '),
@@ -2041,6 +2180,168 @@ export async function runSetup(ctx, config, args) {
   return `已写入派塔台配置：\n${written}\n\n面板已按新配置重启，最新自检：\n\n${report({ ...config, ...updates })}`
 }
 
+/**
+ * 模型枢纽：把派塔台 state 里的「六席分配」落到各家 CLI 配置。
+ * 只写 router 相关段（写前备份），mcode 直连、不在这里处理。
+ */
+function hubBackup(file) {
+  try {
+    if (!fs.existsSync(file)) return ''
+    const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+    const target = `${file}.bak-${stamp}.pre-hub`
+    fs.copyFileSync(file, target)
+    return target
+  } catch { return '' }
+}
+
+function syncHermesSeat(config, defaultModel, token) {
+  const file = path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'hermes', 'config.yaml')
+  const text = fs.readFileSync(file, 'utf8')
+  const lines = text.split('\n')
+  const baseUrl = `${String(config?.router?.baseUrl ?? '').trim().replace(/\/+$/, '')}/v1`
+  const setKV = (block, indent, key, value) => {
+    const re = new RegExp(`^${indent}${key}:`)
+    const idx = block.findIndex((l) => re.test(l))
+    if (idx >= 0) block[idx] = `${indent}${key}: ${value}`
+    else block.push(`${indent}${key}: ${value}`)
+  }
+  const findBlock = (arr, startRe, endRe) => {
+    const start = arr.findIndex((l) => startRe.test(l))
+    if (start < 0) return null
+    let end = arr.length
+    for (let i = start + 1; i < arr.length; i += 1) if (endRe.test(arr[i])) { end = i; break }
+    return { start, end }
+  }
+  // 顶层 model: 段
+  const top = findBlock(lines, /^model:\s*$/, /^\S/)
+  if (top) {
+    const block = lines.slice(top.start, top.end)
+    setKV(block, '  ', 'base_url', baseUrl)
+    setKV(block, '  ', 'default', defaultModel)
+    setKV(block, '  ', 'provider', 'router')
+    lines.splice(top.start, top.end - top.start, ...block)
+  }
+  // providers: 下的 router: 段
+  const prov = findBlock(lines, /^providers:\s*$/, /^\S/)
+  if (!prov) throw new Error('Hermes 配置缺少 providers 段')
+  const pblock = lines.slice(prov.start, prov.end)
+  const rIdx = pblock.findIndex((l) => /^  router:\s*$/.test(l))
+  if (rIdx < 0) throw new Error('Hermes 配置缺少 providers.router 段')
+  let rEnd = pblock.length
+  for (let i = rIdx + 1; i < pblock.length; i += 1) if (/^  \S/.test(pblock[i]) || /^\S/.test(pblock[i])) { rEnd = i; break }
+  const rblock = pblock.slice(rIdx, rEnd)
+  setKV(rblock, '    ', 'base_url', baseUrl)
+  setKV(rblock, '    ', 'default_model', defaultModel)
+  setKV(rblock, '    ', 'api_key', token)
+  const mi = rblock.findIndex((l) => /^    models:\s*$/.test(l))
+  if (mi >= 0) {
+    let me = rblock.length
+    for (let i = mi + 1; i < rblock.length; i += 1) if (/^    \S/.test(rblock[i])) { me = i; break }
+    const has = rblock.slice(mi + 1, me).some((l) => l.trim() === `${defaultModel}:`)
+    if (!has) {
+      const ctxLen = String(defaultModel).startsWith('MiniMax') ? 204800 : 500000
+      rblock.splice(me, 0, `      ${defaultModel}:`, `        context_length: ${ctxLen}`)
+    }
+  }
+  pblock.splice(rIdx, rEnd - rIdx, ...rblock)
+  lines.splice(prov.start, prov.end - prov.start, ...pblock)
+  const backup = hubBackup(file)
+  fs.writeFileSync(file, lines.join('\n'), 'utf8')
+  return { ok: true, file, backup }
+}
+
+/**
+ * openclaw 的网关是自己那份后台服务（开机自启 / `openclaw gateway`），不是派塔台
+ * 每次聊天现起的子进程：它在启动时读 `~/.openclaw/.env`，把里面的 LLM_ROUTER_KEY
+ * 当成 router 的 apiKey。只改子进程环境变量对它无效 —— 2026-12-22 实测网关仍拿着
+ * 旧 new-api 的 sk- 令牌，报 invalid_api_key。所以席位令牌也要写进这个 .env
+ * （保留原编码/BOM/换行，写前备份），网关重启后才生效。
+ */
+function syncOpenclawEnvToken(token) {
+  const file = path.join(os.homedir(), '.openclaw', '.env')
+  if (!token) return { changed: false, skipped: 'no-token' }
+  let text
+  try { text = fs.readFileSync(file, 'utf8') } catch { return { changed: false, skipped: 'no-env-file' } }
+  const line = `LLM_ROUTER_KEY=${token}`
+  const re = /^[ \t]*LLM_ROUTER_KEY[ \t]*=.*$/m
+  let next
+  if (re.test(text)) next = text.replace(re, line)
+  else next = `${text}${text.endsWith('\n') || !text ? '' : '\n'}${line}\n`
+  if (next === text) return { changed: false, file }
+  const backup = hubBackup(file)
+  fs.writeFileSync(file, next, 'utf8')
+  return { changed: true, file, backup }
+}
+
+/** 让 openclaw 自己的网关服务重启（它会重新读 .env）；用系统 node，见 E25。 */
+function restartOpenclawGateway(config) {
+  try {
+    const entry = resolveOpenclawEntry(config)
+    if (!fs.existsSync(entry)) return false
+    const sysNode = ['C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files (x86)\\nodejs\\node.exe']
+      .find((file) => { try { return fs.existsSync(file) } catch { return false } }) ?? nodeForPty()
+    const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
+    const child = spawn(sysNode, [entry, 'gateway', 'restart'], { detached: true, stdio: 'ignore', env, windowsHide: true })
+    child.unref()
+    return true
+  } catch { return false }
+}
+
+export async function syncHubSeatConfigs(config, log = () => {}) {
+  const st = readHubState()
+  await refreshRouterCatalog(config)
+  const hub = hubProviders(config)
+  const report = []
+  for (const seat of HUB_SEATS) {
+    const want = st.seats?.[seat.key]
+    if (!want || !want.defaultModel) continue
+    const token = String(want.token ?? '')
+    try {
+      if (seat.key === 'claude') {
+        const r = applyClaude(hub, config, 'router', want.defaultModel, { token })
+        report.push({ seat: 'claude', ok: Boolean(r?.files?.length), files: r?.files?.map((f) => f.file) ?? [], skipped: r?.skipped })
+      } else if (seat.key === 'codex') {
+        const synced = syncModelHub(config, ['codex'])
+        const r = setCliModel('codex', want.defaultModel, { codexPath: config.codexPath, config })
+        report.push({ seat: 'codex', ok: true, file: r?.file, synced })
+      } else if (seat.key === 'pi' || seat.key === 'openclaw' || seat.key === 'opencode') {
+        const synced = syncModelHub(config, [seat.key])
+        let file = ''
+        let envToken = null
+        if (seat.key === 'opencode') {
+          file = path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc')
+          const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+          data.model = `router/${want.defaultModel}`
+          hubBackup(file)
+          fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+        } else if (seat.key === 'openclaw') {
+          file = path.join(os.homedir(), '.openclaw', 'openclaw.json')
+          const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+          data.agents = data.agents ?? {}
+          data.agents.defaults = data.agents.defaults ?? {}
+          data.agents.defaults.model = `router/${want.defaultModel}`
+          hubBackup(file)
+          fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+          envToken = syncOpenclawEnvToken(token)
+          // 网关是独立常驻服务，改完 .env 要重启它才会用新令牌；正在跑 openclaw 轮次时不动。
+          const busy = BUSY_CLI.get('openclaw')
+          if (envToken.changed && !(busy && busy.exitCode === null)) {
+            envToken.restarted = restartOpenclawGateway(config)
+          }
+        }
+        report.push({ seat: seat.key, ok: true, file, synced, ...(envToken ? { envToken } : {}) })
+      } else if (seat.key === 'hermes') {
+        const r = syncHermesSeat(config, want.defaultModel, token)
+        report.push({ seat: 'hermes', ...r })
+      }
+    } catch (error) {
+      log(`模型枢纽同步 ${seat.key} 失败：${String(error?.message ?? error)}`)
+      report.push({ seat: seat.key, ok: false, error: String(error?.message ?? error) })
+    }
+  }
+  return report
+}
+
 export function apply(ctx, rawConfig = {}) {
   // 内置默认（空）< 本机配置 ~/.dsh/ai-panel-config.json < 面板配置页（rawConfig）。
   const localConfig = readLocalConfig()
@@ -2068,6 +2369,43 @@ export function apply(ctx, rawConfig = {}) {
     config.idleTimeoutMs = Number(rawConfig.timeoutMs)
   }
   const log = (message) => ctx.logger?.info?.(`ai-panel: ${message}`)
+
+  // 模型枢纽管理面：派塔台「模型枢纽」页 → apihub 管理 API + 六席同步。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/hub',
+    handler: async (req, res) => {
+      const reply = (payload, code = 200) => {
+        res.statusCode = code
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.end(JSON.stringify(payload))
+      }
+      try {
+        const url = new URL(req.url, 'http://localhost')
+        const action = url.searchParams.get('action') || (req.method === 'GET' ? 'state' : '')
+        if (req.method === 'GET' || action === 'state') { reply(await hubSnapshot({ ...config, codexHome: codexHome(config.codexPath) })); return }
+        if (req.method !== 'POST') { reply({ ok: false, error: 'GET/POST only' }, 405); return }
+        const body = await readBody(req, 1 << 20)
+        switch (action) {
+          case 'channel': reply({ ok: true, channel: await saveChannel(config, body) }); break
+          case 'channel-delete': await deleteChannel(config, body.id); reply({ ok: true }); break
+          case 'model': reply({ ok: true, model: await saveModel(config, body) }); break
+          case 'model-delete': await deleteModel(config, body.id); reply({ ok: true }); break
+          case 'assign': reply({ ok: true, seat: saveSeatAssignment(body) }); break
+          case 'forget': reply({ ok: true, seat: forgetSeatToken(String(body.seat ?? '')) }); break
+          case 'apply': {
+            const seats = await ensureHubSeats(config)
+            const sync = await syncHubSeatConfigs(config, log)
+            reply({ ok: true, seats, sync })
+            break
+          }
+          default: reply({ ok: false, error: `unknown action: ${action}` }, 400)
+        }
+      } catch (error) {
+        reply({ ok: false, error: String(error?.message ?? error) }, 400)
+      }
+    },
+  }), 'ai-panel: model hub admin')
 
   // ★ 自发现：配置里写的路径在这台机器上不存在时，自己去 PATH / npm 全局目录 /
   // 常见安装位置找。这里只改本进程内的 config —— 写进用户的配置文件是
@@ -2262,6 +2600,18 @@ export function apply(ctx, rawConfig = {}) {
         res.end()
         return
       }
+      // Codex 只允许一个线程写者：面板里的「终端」页签跑的是同一线程的
+      // `codex resume`，只要它还开着，聊天再发就会撞 "active writer"。
+      // 这里先拦下并说清楚（对话记录原样保留，不会清 sessionId / 另开新会话）。
+      if (cli === 'codex') {
+        const activeTerminal = [...PTY_SESSIONS.values()].find((entry) => entry && entry.cli === 'codex')
+        if (activeTerminal) {
+          send({ kind: 'error', text: 'Codex 终端还开着同一个会话，正在占用它。请先点「返回对话」或退出那个终端，等终端进程退出后再发；记录都还在同一个会话里。' })
+          send({ kind: 'done', code: 0 })
+          res.end()
+          return
+        }
+      }
 
       const cwd = resolveCwd(config, cli, body.cwd)
       // Approval bridge: claude asks through an MCP tool, so this turn needs an
@@ -2417,7 +2767,13 @@ export function apply(ctx, rawConfig = {}) {
       // openclaw `--thinking <off…high>`, hermes `--reasoning <none…ultra>`,
       // codex `-c model_reasoning_effort="<…>"`, opencode `--variant <…>`,
       // mcode `--effort <low…max>`.
-      const thinking = typeof body.thinking === 'string' ? body.thinking.trim().slice(0, 12) : ''
+      // 对话页没单独指定档位时，沿用「模型枢纽 → 席位分配」里保存的该席默认档位。
+      // （只对六个枢纽席位生效；mcode 直连、不进枢纽 state。）
+      let thinking = typeof body.thinking === 'string' ? body.thinking.trim().slice(0, 12) : ''
+      if ((!thinking || thinking === 'default') && cli !== 'mcode') {
+        const seatEffort = String(readHubState().seats?.[cli]?.effort ?? '').trim().slice(0, 12)
+        if (seatEffort) thinking = seatEffort
+      }
       const thinkingArgs = !thinking || thinking === 'default'
         ? []
         : cli === 'claude' ? ['--effort', thinking]
@@ -2536,7 +2892,7 @@ export function apply(ctx, rawConfig = {}) {
             : cli === 'claude'
           ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--resume', sessionId] : [])]
           : codexSession
-            ? ['exec', 'resume', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', codexSession, '-']
+            ? ['--no-daemon', 'exec', 'resume', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', codexSession, '-']
             // `--trust` is needed: without it codex refuses the project's own
             // config and every shell/MCP tool is blocked ("Untrusted project-local
             // configuration is disabled").
@@ -2548,7 +2904,7 @@ export function apply(ctx, rawConfig = {}) {
             // terminated, codex treats the lone `-` as a literal prompt word and
             // reads nothing from stdin (`exit null`, no output). `-` must be seen
             // as a value so the CLI turns it into "read stdin".
-            : ['exec', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', '-']
+            : ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', '-']
       const env = { ...process.env }
       // codex reads its config from CODEX_HOME. The old launcher was a shim exe
       // that set it internally; now that the real binary is spawned directly, the
@@ -2591,6 +2947,9 @@ export function apply(ctx, rawConfig = {}) {
           const value = credentialValue(provider.apiKeyEnv)
           if (value) env[provider.apiKeyEnv] = value
         }
+        // 模型枢纽：每席独立 apihub 令牌覆盖共享的 router 令牌（Claude 还走自己的 settings.json）。
+        const seatTok = hubSeatToken(cli)
+        if (seatTok) env[routerTokenEnv(config)] = seatTok
       }
       // claude 只能有一个通道在生效，而且它的 settings.json 会盖过环境变量，
       // 所以这里**把选中的通道 + 模型写进它自己的配置**再起进程 —— 换模型等于
@@ -2600,7 +2959,7 @@ export function apply(ctx, rawConfig = {}) {
         if (picked) {
           const bare = model.includes('/') ? model.split('/').pop() : model
           try {
-            applyClaude(hubProviders(config), config, picked.key, bare || picked.models[0])
+            applyClaude(hubProviders(config), config, picked.key, bare || picked.models[0], { token: hubSeatToken('claude') })
           } catch (error) {
             log(`claude 模型写入失败：${String(error?.message ?? error)}`)
           }
@@ -2714,7 +3073,11 @@ export function apply(ctx, rawConfig = {}) {
         // See the argv comment above: a native exe on Windows receives argv
         // through the ANSI code page, which destroys CJK. Stdin is UTF-8.
         try {
-          child.stdin.write(withHistory(outgoing, body.history, config.maxHistoryChars), 'utf8')
+          // ★ 2026-12-20：resume 已有原生会话上下文，只发本轮新消息。旧代码把
+          //   withHistory（整段面板历史，约 12KB）又塞进每次 resume，既浪费
+          //   token，又让 rollout 里的 UserMessage 变成一坨历史回放，无法和
+          //   终端对话同步。只有新建会话时才需要 replay 历史。
+          child.stdin.write(codexSession ? outgoing : withHistory(outgoing, body.history, config.maxHistoryChars), 'utf8')
           child.stdin.end()
         } catch { /* the CLI may have exited already */ }
       } else if (opencodeStdin) {
@@ -2742,6 +3105,12 @@ export function apply(ctx, rawConfig = {}) {
       let mcodeRaw = ''
       let sawResult = false
       let stderrTail = ''
+      // A turn must be finalized exactly once. Codex can emit turn.completed and
+      // then keep the process alive (observed: resume of a long thread stayed at
+      // "Wait/UserRequest" for hours after task_complete). The SSE response and
+      // BUSY_CLI must not depend on that stuck process finally exiting.
+      let finalized = false
+      let finalizeTurn = null
 
       // Long tasks go quiet for minutes (a build, a slow tool), and the CLI is
       // still working. What means "stuck" is *no output at all*, so the watchdog
@@ -2772,6 +3141,28 @@ export function apply(ctx, rawConfig = {}) {
       const disarmIdle = () => clearTimeout(idleTimer)
       armIdle()
 
+      // ★ 2026-12-22：收尾不再只依赖子进程退出（Codex 0.177.4 在 turn.completed 后
+      // 僵住就是这个根因）。每个席位用它自己的「本轮结束」信号收尾，进程若还赖着
+      // 不走，给正常退出留一段宽限期后回收。宽限期要比最慢的正常退出长：实测
+      // claude result→exit 约 2.3s、pi 1.2s、mcode 0.1s，所以非 codex 席给 8s。
+      let reapTimer = null
+      const scheduleReap = (graceMs = 8000) => {
+        if (reapTimer) return
+        reapTimer = setTimeout(() => {
+          if (child.exitCode === null && !child.killed) {
+            log(`chat ${cli}: 本轮已结束，但进程 ${child.pid} 仍未退出，已回收`)
+            killTree(child)
+          }
+        }, graceMs)
+        if (typeof reapTimer.unref === 'function') reapTimer.unref()
+      }
+      /** 席位已报告本轮结束：幂等收尾（清 busy、发 done、关 SSE），并安排回收赖着不走的进程。 */
+      const completeTurn = (code = 0, graceMs = 8000) => {
+        endInput()
+        finalizeTurn?.(code, false)
+        scheduleReap(graceMs)
+      }
+
       // mcode's stream-json is dispatched on `type` only (unknown types are
       // ignored), so it lives in its own parser instead of the shared branch
       // chain below — see createMcodeParser.
@@ -2784,7 +3175,11 @@ export function apply(ctx, rawConfig = {}) {
           // treats the turn as "the CLI reported a result" (the exit code is
           // still checked on close). The parser does its own JSON parsing, so
           // it sees every line — including ones that are not JSON at all.
-          if (mcodeParser.line(line)) sawResult = true
+          if (mcodeParser.line(line)) {
+            // exec.completed 是 mcode 自己的「本轮结束」判定；不再等进程退出。
+            sawResult = true
+            completeTurn(0)
+          }
           return
         }
         const text = line.trim()
@@ -2860,7 +3255,8 @@ export function apply(ctx, rawConfig = {}) {
             }
           }
           if (event.type === 'agent_settled') {
-            endInput()
+            // pi 本轮结束：关 stdin 让它自然退出；收尾与回收不再等它真的退出。
+            completeTurn(0)
             return
           }
           if (/^compaction/.test(String(event.type ?? ''))) {
@@ -2881,7 +3277,6 @@ export function apply(ctx, rawConfig = {}) {
           if (event.type === 'system' && /compact/i.test(String(event.subtype ?? ''))) {
             send({ kind: 'notice', text: '上下文已压缩（CLI 自己的上下文被裁剪，气泡里的历史仍完整）' })
           }
-          if (event.type === 'result') endInput()
           if (event.type === 'assistant') {
             for (const block of event.message?.content ?? []) {
               if (block.type === 'text' && block.text) send({ kind: 'text', text: block.text })
@@ -2938,6 +3333,8 @@ export function apply(ctx, rawConfig = {}) {
                 durationMs: event.duration_ms ?? null,
               },
             })
+            // result 是 claude 自己的「本轮结束」判定（错误也在 result 里带 is_error）。
+            completeTurn(0)
           }
           return
         }
@@ -2978,10 +3375,37 @@ export function apply(ctx, rawConfig = {}) {
               durationMs: null,
             },
           })
+          if (cli === 'codex') {
+            // The final agent_message was already sent by item.completed above.
+            // This event is Codex's own verdict that the turn is over.
+            sawResult = true
+            endInput()
+            finalizeTurn?.(0, false)
+            // Normally the process exits immediately after turn.completed. If it
+            // lingers (a known Codex 0.177 exec-mode hang after long resumed
+            // threads), reap it so it cannot hold a thread lock or make the next
+            // turn think the previous one is still running.
+            const reap = setTimeout(() => {
+              if (child.exitCode === null && !child.killed) {
+                log(`chat codex: turn.completed 后进程 ${child.pid} 仍未退出，已回收`)
+                killTree(child)
+              }
+            }, 1500)
+            if (typeof reap.unref === 'function') reap.unref()
+          }
         }
         if (event.type === 'turn.failed' || event.type === 'error') {
           const message = event.error?.message ?? event.message ?? 'codex failed'
           send({ kind: 'error', text: String(message).slice(0, 400) })
+          if (event.type === 'turn.failed' && cli === 'codex') {
+            sawResult = true
+            endInput()
+            finalizeTurn?.(1, false)
+            const reap = setTimeout(() => {
+              if (child.exitCode === null && !child.killed) killTree(child)
+            }, 1500)
+            if (typeof reap.unref === 'function') reap.unref()
+          }
         }
       }
 
@@ -3018,7 +3442,23 @@ export function apply(ctx, rawConfig = {}) {
         stderrTail = (stderrTail + chunk).slice(-2_000)
       })
 
+      // 这三席没有结构化的「结束事件」：hermes 是纯文本、openclaw 是最后吐一份 JSON、
+      // opencode 是一行行事件。它们的 stdout 结束（EOF）就是「本轮说完了」。正常情况
+      // 紧跟着进程就退出（exit 用真实退出码收尾）；若进程赖着不走，250ms 后按已完成
+      // 收尾并安排回收 —— 否则又会回到「答完了但面板一直工作中」的老问题。
+      if (cli === 'hermes' || cli === 'openclaw' || cli === 'opencode') {
+        child.stdout.on('end', () => {
+          const timer = setTimeout(() => {
+            if (finalized) return
+            const code = typeof child.exitCode === 'number' ? child.exitCode : 0
+            completeTurn(code)
+          }, 250)
+          if (typeof timer.unref === 'function') timer.unref()
+        })
+      }
+
       child.on('error', (error) => {
+        finalized = true
         disarmIdle()
         cleanupImages()
         release()
@@ -3026,11 +3466,13 @@ export function apply(ctx, rawConfig = {}) {
         send({ kind: 'done' })
         res.end()
       })
-      child.on('close', (code) => {
+      finalizeTurn = (code, flushPending = true) => {
+        if (finalized) return
+        finalized = true
         disarmIdle()
         cleanupImages()
         release()
-        if (buffer.trim()) handleLine(buffer)
+        if (flushPending && buffer.trim()) handleLine(buffer)
         // A message that only ever streamed deltas (the run was cut off before
         // its `item.completed`) still has to reach the bubble.
         mcodeParser?.flush()
@@ -3109,7 +3551,17 @@ export function apply(ctx, rawConfig = {}) {
         stat.lastMs = Date.now() - startedStat
         send({ kind: 'done', code })
         res.end()
+      }
+      // Normal finalization waits for 'close' (stdout/stderr fully drained — finalizing on
+      // 'exit' could cut off the last chunk of a large answer). If the process is gone but
+      // a grandchild still holds the pipe open, 'close' can be delayed indefinitely: after
+      // 2s with no close, finalize with the real exit code. finalizeTurn is idempotent.
+      child.on('exit', (code) => {
+        if (finalized) return
+        const fallback = setTimeout(() => { if (!finalized) finalizeTurn(code) }, 2000)
+        if (typeof fallback.unref === 'function') fallback.unref()
       })
+      child.on('close', (code) => { finalizeTurn(code) })
       req.on('close', () => {
         disarmIdle()
         cleanupImages()
@@ -3404,7 +3856,10 @@ const TERM_GEOM = { value: null, recent: [] }
           // Bot view: works, has worked today, and how the last turn ended.
           bot: (() => {
             const stat = botStat(item.cli)
-            const running = BUSY_CLI.get(item.cli)?.exitCode === null
+            // 不能只看 exitCode === null：进程被外部结束/句柄丢失时 exitCode
+            // 可能停在 null，会让「正在工作」永远不落下。和 /diag 一样同时看进程是否真的活着。
+            const child = BUSY_CLI.get(item.cli)
+            const running = Boolean(child) && child.exitCode === null && Boolean(processAlive(child.pid))
             return {
               turnsToday: stat.turns,
               lastAt: stat.lastAt,
@@ -3870,7 +4325,7 @@ const TERM_GEOM = { value: null, recent: [] }
     },
   }), 'ai-panel: stop route')
 
-  // GET /dsh-ai-panel/session?cli=claude&id=... -> that session's transcript
+  // GET /dsh-ai-panel/session?cli=claude|codex&id=... -> that session's transcript
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/session',
@@ -3880,9 +4335,27 @@ const TERM_GEOM = { value: null, recent: [] }
       const id = String(url.searchParams.get('id') ?? '').trim()
       const cwd = resolveCwd(config, cli, url.searchParams.get('cwd'))
       res.setHeader('content-type', 'application/json; charset=utf-8')
-      if (cli !== 'claude' || !/^[A-Za-z0-9_-]+$/.test(id)) {
+      if ((cli !== 'claude' && cli !== 'codex') || !/^[A-Za-z0-9_-]+$/.test(id)) {
         res.statusCode = 400
-        res.end(JSON.stringify({ ok: false, error: 'cli=claude and a session id are required' }))
+        res.end(JSON.stringify({ ok: false, error: 'cli=claude|codex and a session id are required' }))
+        return
+      }
+      if (cli === 'codex') {
+        const file = findCodexRollout(codexHome(config.codexPath), id)
+        if (!file) {
+          res.statusCode = 404
+          res.end(JSON.stringify({ ok: false, error: `session ${id} not found` }))
+          return
+        }
+        try {
+          const stat = fs.statSync(file)
+          const messages = parseCodexTranscript(fs.readFileSync(file, 'utf8'))
+          res.statusCode = 200
+          res.end(JSON.stringify({ ok: true, id, messages, mtimeMs: stat.mtimeMs }))
+        } catch (error) {
+          res.statusCode = 500
+          res.end(JSON.stringify({ ok: false, error: error.message }))
+        }
         return
       }
       const file = path.join(os.homedir(), '.claude', 'projects', claudeProjectSlug(cwd), `${id}.jsonl`)
@@ -3982,6 +4455,26 @@ const TERM_GEOM = { value: null, recent: [] }
       frame({ id, kind: 'started', cli })
       let child
       let spawnStartedAt = Date.now()
+      let sessionWatch = null
+      const stopSessionWatch = () => {
+        if (sessionWatch) { clearInterval(sessionWatch); sessionWatch = null }
+      }
+      // Fresh Codex TUI (no resume id) creates a brand-new thread on disk.
+      // Announce its id so the panel thread can follow it from the first turn.
+      const watchNewCodexSession = () => {
+        stopSessionWatch()
+        if (cli !== 'codex') return
+        const home = codexHome(config.codexPath)
+        if (!home) return
+        const bornAfter = spawnStartedAt
+        sessionWatch = setInterval(() => {
+          const found = findNewCodexRollout(home, cwd, bornAfter)
+          if (!found) return
+          stopSessionWatch()
+          frame({ id, kind: 'session', sessionId: found })
+        }, 800)
+        if (typeof sessionWatch.unref === 'function') sessionWatch.unref()
+      }
       try {
         child = nodePty.spawn(spec.file, spec.args, {
           name: 'xterm-256color', cols, rows, cwd, env: spec.env,
@@ -3992,12 +4485,14 @@ const TERM_GEOM = { value: null, recent: [] }
         return
       }
       PTY_SESSIONS.set(id, { pty: child, res, cli })
+      if (!sessionArg) watchNewCodexSession()
       let bytesSeen = 0
       child.onData((data) => {
         bytesSeen += data.length
         frame({ id, kind: 'data', b64: Buffer.from(data, 'utf8').toString('base64') })
       })
       child.onExit(({ exitCode }) => {
+        stopSessionWatch()
         // A resume id the CLI has never heard of makes it print an error and
         // exit almost immediately — mcode even exits 0 after printing
         // "Session not found", so the exit code alone cannot be trusted.
@@ -4015,11 +4510,13 @@ const TERM_GEOM = { value: null, recent: [] }
             PTY_SESSIONS.set(id, { pty: child, res, cli })
             bytesSeen = 0
             spawnStartedAt = Date.now()
+            if (cli === 'codex') watchNewCodexSession()
             child.onData((data) => {
               bytesSeen += data.length
               frame({ id, kind: 'data', b64: Buffer.from(data, 'utf8').toString('base64') })
             })
             child.onExit(({ exitCode: code }) => {
+              stopSessionWatch()
               frame({ id, kind: 'exit', code })
               PTY_SESSIONS.delete(id)
               try { res.end() } catch { /* already closed */ }
@@ -4035,6 +4532,7 @@ const TERM_GEOM = { value: null, recent: [] }
       })
       req.on('close', () => {
         closedByClient = true
+        stopSessionWatch()
         const live = PTY_SESSIONS.get(id)
         if (live) { try { live.pty.kill() } catch { /* gone */ } PTY_SESSIONS.delete(id) }
       })

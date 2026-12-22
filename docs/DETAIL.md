@@ -113,7 +113,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 
 各家都是 CLI，**不需要各自的账号**：它们用**用户自己的 API key**，面板只负责把 DSH 凭据 / 环境变量里的 key 传给 CLI。
 ★ 但 **key 之外有几家还要它们自己的配置**（claude 的 `settings.json`、codex 的 `config.toml`、pi 的 `models.json`、opencode 的 `opencode.jsonc`、openclaw 的 `openclaw.json` + `.env`、hermes 的 `hermes model`、mcode 自己的 `defaultModel`）—— 面板不写这些，缺了就在体检里如实报告；逐家的路径、示例与坑都写在技能 `pi-tower` 里，由用户的 DSH 在征得同意后代写（先给用户看、已存在的文件先备份、key 不回显）。
-★ 面板唯一会写的别家文件，是 claude `settings.json` 与 codex `config.toml` 里的**模型行**（仅当用户在输入框上排点「设为默认」，写前自动备份 `.bak-时间戳`）；pi / opencode / openclaw / hermes / mcode 的「设为默认」是灰的，按技能里各自的做法改。
+★ 常规使用里面板会写的别家文件，只有 claude `settings.json` 与 codex `config.toml` 里的**模型行**（仅当用户在输入框上排点「设为默认」，写前自动备份 `.bak-时间戳`）；pi / opencode / openclaw / hermes / mcode 的「设为默认」是灰的，按技能里各自的做法改。**唯一更大的例外是「模型枢纽 → 应用并同步六席」**：用户明确点按钮后，才会把各席独立令牌、默认模型、模型表写进六个枢纽席位的配置（写前备份，详见下文「模型枢纽」）。
 
 ## 配置项（插件 config）
 
@@ -130,8 +130,28 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 | `autoDiscover` | 默认开；设 `false` 则只用配置里写的路径 |
 | `idleTimeoutMs` | 多久没有任何输出才算卡住（不是整轮上限） |
 | `personas` | 角色/偏好文本，按 cli 存 |
+| `router.baseUrl` / `router.tokenEnv` | 统一网关（apihub）地址与公共回退令牌的凭据名；六家 CLI 的 baseUrl 也由它派生 |
+| `router.adminTokenFile` 或 `hubAdminTokenFile`（或凭据 `HUB_ADMIN_TOKEN`） | apihub 管理令牌；只用于「模型枢纽」页调用 `/admin/api/*`，不在响应里回显 |
 
 **配置来源优先级**：面板配置页（profile）> 本机配置 `~/.dsh/ai-panel-config.json` > 内置默认（空）。本机配置是面板自己的文件，不进包、不进 git。
+
+## 模型枢纽（可选，需要 apihub 网关）
+
+- **它是什么**：apihub 是独立的 Go 网关，提供 OpenAI Chat / OpenAI Responses / Anthropic Messages 三个协议入口，按席位令牌做模型 ACL 并记录用量。它**不随本仓库分发**；没配 `router.baseUrl` 或网关不在线时，「模型枢纽」页只显示网关不可达 / 管理接口未连接，其余功能不受影响。
+- **四个子页**：渠道 / 供应商（名称、协议、baseUrl、上游 API key 掩码与指纹、优先级、启用）、模型池（上游 model id、显示名、上下文长度、启用）、席位分配（六个枢纽席位各自的可用模型、默认模型、思维档位；MiniMax Code 单独一张固定卡：直连官方、不走枢纽）、同步与用量（「应用并同步六席」、最近请求）。
+- **六个席位**：Claude Code（Anthropic Messages）、Codex（OpenAI Responses）、Hermes / OpenClaw / OpenCode（OpenAI Chat）、Pi（Anthropic Messages）。每个席位在 apihub 里有独立 agent 与 `zh-…` 令牌，状态只存本机 `~/.dsh/ai-panel-hub.json`（文件权限 600，接口只回令牌尾号）。
+- **单一真源**：派塔台设置是期望态，apihub SQLite 是运行态，六家 CLI 配置是派生态。上游 key 只经管理 API 写入 apihub（加密存库），派塔台不落明文。
+- **同步写什么**：`syncHubSeatConfigs` 按席位写 Claude（用户级 + 项目级 settings，含席位令牌）、Codex（`config.toml` 的 model / provider / base_url）、Pi（`models.json` 的 router 模型表）、OpenClaw（`openclaw.json` 默认模型 + `~/.openclaw/.env` 的 `LLM_ROUTER_KEY`，变了且没有 OpenClaw 轮次在跑时重启它的网关）、OpenCode（`opencode.jsonc` 的 router 模型表与默认模型）、Hermes（`config.yaml` 的 model / providers.router，含席位令牌与模型表）；全部写前备份。mcode 完全不碰。
+- **模型表字段**：同步给 Pi / OpenClaw / OpenCode / Hermes 的 router 模型表来自网关 `/v1/models` 的显示名。OpenCode 1.19.6 要求每个模型都有 `limit.output`，缺失会让整份配置判为 invalid（进程 exit 1 起不来），所以同步时同时写 `limit.context` 与保守的 `limit.output`（MiniMax 系 128000、xing 系 32768、其余 65536）。
+- **思维档位下拉**：`hub-admin.js` 从 DSH `cordis.patch.yml` 的 `reasoningEfforts` 与 Codex `models.json` 的 `supported_reasoning_levels` 读「这个模型声明了哪些档位」，再与各 CLI 接受的档位取交集；读不到模型元数据时退回 CLI 档位表。这里选的是派塔台对话的默认档位，外部终端里各家自管。
+- **无 apihub 时**：模型中心（旧的「设为默认」通道）仍可用；「模型枢纽」页的渠道 / 模型 / 分配保存会报「缺少 apihub 管理令牌」或「网关不可达」。
+
+## 七个席位的收尾与滞留进程回收
+
+- 每个席位用它自己的「本轮结束」信号收尾，而不是只等子进程退出：Claude `result`、Pi `agent_settled`、Codex `turn.completed` / `turn.failed`、MiniMax Code `exec.completed`；Hermes / OpenClaw / OpenCode 没有结构化结束事件，以 stdout 结束（EOF）后 250ms 为准。
+- 收尾 `completeTurn(code, graceMs)` 是幂等的：清 `BUSY_CLI` / `STEERABLE`、发最终事件与 `done`、结束 SSE、释放审批占位。正常退出仍以 `close`（stdout/stderr 已排空）为准，避免在 `exit` 时切掉尾部输出；`exit` 后 2 秒仍没有 `close` 才用真实退出码兜底。
+- 事件收尾后进程若还赖着不走，宽限期后 `killTree` 并记日志：`chat <cli>: 本轮已结束，但进程 <pid> 仍未退出，已回收`。Codex 沿用原来的 1.5 秒宽限，其余席位 8 秒（Claude 实测正常退出约 2.3 秒、Pi 约 1.2 秒、mcode 约 0.1 秒，所以宽限必须长于正常退出）。
+- 面板刷新后若服务端报告该席仍在跑，客户端会轮询 `/models` 的 `running`，进程一结束就自动清「工作中」并合并结果，不再需要等用户切换面板。
 
 ## 三条 Windows 坑（踩过，记在这儿）
 
@@ -141,8 +161,8 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 
 ## 隐私与边界
 
-- 面板只读各 CLI 的配置来**探测**「它有没有记忆、连的哪个库」，然后提醒 agent 自己去查、自己去记 —— **不写它们的配置文件、不写它们的记忆库**。mcode 的数据目录（`%USERPROFILE%\.minimax`）面板**既不读也不写**。
-- 密钥不落代码、不进 git、不在对话里出现：`VECTIDE_API_KEY` / `MINIMAX_API_KEY` 这类 key 由面板**只读**（DSH 凭据库 `~/.dsh/.credentials.yaml`、环境变量、`~/.mmx/config.json`），在 spawn 时注入；面板**从不写**任何密钥文件。
+- 面板只读各 CLI 的配置来**探测**「它有没有记忆、连的哪个库」，然后提醒 agent 自己去查、自己去记 —— **不写它们的记忆库**。写别家配置只发生在两处明确操作：输入框「设为默认」的模型行，以及「模型枢纽 → 应用并同步六席」（写前备份）。mcode 的数据目录（`%USERPROFILE%\.minimax`）面板**既不读也不写**。
+- 密钥不落代码、不进 git、不在对话里出现：`VECTIDE_API_KEY` / `MINIMAX_API_KEY` 这类 key 由面板**只读**（DSH 凭据库 `~/.dsh/.credentials.yaml`、环境变量、`~/.mmx/config.json`），在 spawn 时注入。只有用户点「应用并同步六席」时，面板才会把 apihub 为该席生成的席位令牌写进该席的 CLI 配置（Claude settings、Hermes `config.yaml`、OpenClaw `.env`）；上游厂商 key 只写进 apihub，由它加密存库，派塔台不落明文。
 - **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 各家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
 - 给 Claude 的拒绝清单（`--settings`）是**运行时在本机生成**的 `~/.dsh/ai-panel-guardrails.claude.json`：拒绝 Claude 读用户自己的凭据文件（DSH 凭据库、`~/.mmx/config.json`、openclaw 的配置与 `.env`）以及面板工作目录里的 `kb-secret.env` / `db-secret.env`；它与项目已有的设置**合并**，不替换，也不改 Claude 的任何配置文件。
 - 产物通道（`/dsh-ai-panel/file`、`/dsh-ai-panel/artifacts`、`/dsh-ai-panel/open`）**只读**：不写、不删、不改任何文件，只服务工作目录内的白名单类型，清单还会按上述噪音口径跳过内部工作文件（细则见「能力一览 → 交付产物」）。

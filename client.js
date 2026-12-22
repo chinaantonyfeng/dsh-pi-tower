@@ -526,8 +526,13 @@ window.__ModuleLoader__.load({
       .replace(/\u001b[()*+][A-Za-z0-9]/g, '')
       .replace(/\u001b[=>]/g, '');
 
-    function PtyTerminal({ cli, session }) {
+    function PtyTerminal({ cli, session, onSession }) {
       const hostRef = React.useRef(null);
+      // The thread id is fixed for the lifetime of this terminal instance. If
+      // a fresh Codex TUI reports the session it just created, the panel store
+      // learns it (onSession) but this PTY must NOT restart just because the
+      // prop changed — otherwise the running TUI would be killed mid-turn.
+      const initialSessionRef = React.useRef(session || '');
       const [status, setStatus] = React.useState('连接中…');
       const [logOpen, setLogOpen] = React.useState(false);
       const [logText, setLogText] = React.useState('');
@@ -541,10 +546,11 @@ window.__ModuleLoader__.load({
         // Telemetry: the pane reports its own state to the host so a stuck
         // "连接中…" can be diagnosed from numbers instead of a screenshot.
         let frames = 0;
+        const startSession = initialSessionRef.current;
         const report = (patch) => fetch('/dsh-ai-panel/term-geom', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ cli, session: session || '', frames, ...patch }),
+          body: JSON.stringify({ cli, session: startSession, frames, ...patch }),
         }).catch(() => {});
         (async () => {
           try {
@@ -583,7 +589,7 @@ window.__ModuleLoader__.load({
                 body: JSON.stringify({ id, b64: toB64(data) }),
               }).catch(() => {});
             });
-            source = new EventSource(`/dsh-ai-panel/pty?cli=${encodeURIComponent(cli)}&cols=${cols}&rows=${rows}${session ? `&session=${encodeURIComponent(session)}` : ''}`);
+            source = new EventSource(`/dsh-ai-panel/pty?cli=${encodeURIComponent(cli)}&cols=${cols}&rows=${rows}${startSession ? `&session=${encodeURIComponent(startSession)}` : ''}`);
             source.onmessage = (event) => {
               let payload;
               try { payload = JSON.parse(event.data); } catch { return; }
@@ -607,6 +613,10 @@ window.__ModuleLoader__.load({
                 setStatus((now) => (now === '运行中' ? now : '运行中'));
               } else if (payload.kind === 'started') {
                 report({ stage: 'started' });
+              } else if (payload.kind === 'session' && payload.sessionId) {
+                // A fresh Codex TUI created a brand-new thread: adopt its id so
+                // the chat side can auto-sync from the very first terminal turn.
+                try { onSession?.(payload.sessionId); } catch { /* best effort */ }
               } else if (payload.kind === 'info') {
                 report({ stage: 'info', text: payload.text });
                 setStatus(payload.text || '');
@@ -691,7 +701,7 @@ window.__ModuleLoader__.load({
           }
           try { if (term) term.dispose(); } catch { /* disposed */ }
         };
-      }, [cli, session]);
+      }, [cli]);
       return h('div', { className: 'ap-term' },
         h('div', { className: 'ap-term-bar' },
           h('span', { className: 'ap-term-dot' }),
@@ -706,10 +716,10 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button',
             className: 'ap-chip',
-            title: cli === 'claude'
+            title: (cli === 'claude' || cli === 'codex')
               ? '把终端里这段会话的最新对话同步进上面的聊天（终端与聊天是同一个 CLI 会话）'
-              : '这个 agent 的转写格式还没适配，暂时只能同步 claude',
-            disabled: cli !== 'claude' || !session,
+              : '这个 agent 的转写格式还没适配，暂时只能同步 claude / codex',
+            disabled: (cli !== 'claude' && cli !== 'codex') || !session,
             onClick: async () => {
               try {
                 const response = await fetch(`/dsh-ai-panel/session?cli=${encodeURIComponent(cli)}&id=${encodeURIComponent(session)}`);
@@ -723,12 +733,15 @@ window.__ModuleLoader__.load({
                     fromTerminal: true,
                   }));
                 if (!incoming.length) { setStatus('终端会话里还没有可同步的对话'); return; }
+                let added = 0;
                 store.patchThread((thread) => {
-                  const seen = new Set(thread.messages.map((message) => `${message.role}:${(message.text || '').slice(0, 80)}`));
-                  const fresh = incoming.filter((message) => !seen.has(`${message.role}:${message.text.slice(0, 80)}`));
-                  return fresh.length ? { ...thread, messages: [...thread.messages, ...fresh] } : thread;
+                  if (thread.sessionId !== session) return thread;
+                  const before = thread.messages.length;
+                  const merged = mergeTranscriptMessages(thread, incoming);
+                  added = merged.messages.length - before;
+                  return merged;
                 });
-                setStatus(`已把终端里 ${incoming.length} 条对话同步过来`);
+                setStatus(added ? `已把终端里的 ${added} 条新对话同步过来` : '对话已经是最新的');
               } catch (error) {
                 setStatus(`同步失败：${String((error && error.message) || error)}`);
               }
@@ -1227,6 +1240,44 @@ function menuIcon(name) {
       return newThread(sessionId ?? (cli === 'pi' ? generated() : null), title);
     }
 
+    /**
+     * ★ 2026-12-20：聊天与终端是同一个 CLI 会话的两个入口。
+     *   - 终端 TUI 写下的轮次在 rollout 里；聊天只认自己 localStorage 里的消息。
+     *   - 这里把 CLI 侧 transcript 合并进当前 thread：已匹配的消息原地保留（工具、
+     *     思考、产物等 UI 元数据不丢），只把 CLI 新增的轮次追加到末尾。
+     *   - 用顺序对齐而不是 Set 去重：用户完全可能连续发两次「继续」。
+     */
+    const sameTranscriptMessage = (left, right) => Boolean(left && right)
+      && (left.role === 'user' ? 'user' : 'assistant') === (right.role === 'user' ? 'user' : 'assistant')
+      && String(left.text ?? '').trim() === String(right.text ?? '').trim();
+
+    function mergeTranscriptMessages(thread, incoming) {
+      const canonical = (Array.isArray(incoming) ? incoming : [])
+        .filter((message) => message && typeof message.text === 'string' && message.text.trim())
+        .map((message) => ({
+          role: message.role === 'user' ? 'user' : 'assistant',
+          text: message.text.trim(),
+          done: true,
+        }));
+      if (!canonical.length) return thread;
+      const current = Array.isArray(thread.messages) ? thread.messages : [];
+      let i = 0;
+      let j = 0;
+      while (i < current.length && j < canonical.length) {
+        if (sameTranscriptMessage(current[i], canonical[j])) { i += 1; j += 1; continue; }
+        // UI 可能有 CLI 里不存在的消息（报错占位、主动汇报、旧版错误气泡），
+        // 也可能 CLI 里多出 UI 尚未拉到的消息；朝更近的匹配跳一步。
+        const nextInCurrent = current.findIndex((message, index) => index > i && sameTranscriptMessage(message, canonical[j]));
+        const nextInCanonical = canonical.findIndex((message, index) => index > j && sameTranscriptMessage(message, current[i]));
+        if (nextInCurrent >= 0 && (nextInCanonical < 0 || nextInCurrent - i <= nextInCanonical - j)) i = nextInCurrent;
+        else if (nextInCanonical >= 0) j = nextInCanonical;
+        else i += 1;
+      }
+      if (j >= canonical.length) return thread;
+      const fresh = canonical.slice(j).map((message) => ({ ...message, fromTerminal: true }));
+      return { ...thread, messages: [...current, ...fresh], updatedAt: Date.now() };
+    }
+
     function createConversationStore(cli) {
       const STORAGE_KEY = `dsh-ai-panel:${cli}`;
       const MAX_THREADS = 24;
@@ -1531,6 +1582,9 @@ function menuIcon(name) {
 .ap-turn-arts-tip{margin-left:auto;font-size:11px;color:var(--dsw-alias-label-tertiary,#a2a4a6)}
 /* OpenUI 卡片（试点）：同源 iframe 装官方渲染器；高度由画框自己量好回传。 */
 .ap-turn.has-openui .ap-col{flex:1 1 auto;width:100%;min-width:0}
+/* 2026-12-17 用户「他们太窄了」：助手的 .ap-col 在 flex 行里默认按内容收缩（短回答「好了」只有几十像素宽），
+   产物网格跟着缩成一小块。带产物的那一轮让列占满消息列（与宿主交付物卡片同样的整列宽度）。 */
+.ap-turn.has-artifacts .ap-col{flex:1 1 auto;width:100%;min-width:0}
 .ap-openui{width:100%;margin:8px 0 2px;min-width:0}
 .ap-openui-frame{display:block;width:100%;min-height:64px;border:none;border-radius:12px;background:transparent;overflow:hidden}
 .ap-openui-note{margin-top:6px;font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
@@ -1745,7 +1799,9 @@ function menuIcon(name) {
 .ap-perm{min-width:0;max-width:170px}
 .ap-perm{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:210px}
 .ap-model:focus{outline:none;border-color:var(--ap-tint)}
-.ap-model option,.ap-perm option{background:var(--dsw-bg-surface,#151b23);color:var(--dsw-text-primary,#e2e8f0)}
+.ap-model,.ap-perm,.ap-think{color-scheme:dark}
+.ap-model option,.ap-perm option,.ap-think option{background:#151b23;color:#e2e8f0}
+.ap-model option:checked,.ap-perm option:checked,.ap-think option:checked{background:#1e3a5f;color:#ffffff}
 .ap-think{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:150px}
 .ap-row2{display:flex;gap:8px;align-items:flex-end}
 .ap-textarea{flex:1 1 auto;resize:none;padding:9px 11px;border-radius:9px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-bg-surface,rgba(127,127,127,.06));color:inherit;font:inherit;font-size:13px;line-height:1.55;box-sizing:border-box;transition:border-color .15s}
@@ -2634,6 +2690,31 @@ function menuIcon(name) {
       // The conversation list lives in the right rail, so it starts open — the user
       // asked for it to be there, not hidden behind a toggle.
       const [showTerm, setShowTerm] = React.useState(false);
+      // ★ 2026-12-20：Codex 的对话与终端是同一个线程的两个入口。
+      //   终端里聊完切回对话、或者外部终端用同一 CODEX_HOME 聊了同一线程时，
+      //   自动把 CLI rollout 里新增的轮次拉进对话（不要求用户手点「同步到对话」）。
+      //   终端打开或本面板正在跑一轮时不拉，避免半截消息/自己和自己抢。
+      React.useEffect(() => {
+        if (cli !== 'codex' || !sessionId || busy || showTerm) return undefined;
+        let stopped = false;
+        let timer = null;
+        const pull = async () => {
+          try {
+            const response = await fetch(`/dsh-ai-panel/session?cli=codex&id=${encodeURIComponent(sessionId)}`);
+            if (!response.ok) return;
+            const data = await response.json();
+            if (stopped || !Array.isArray(data.messages)) return;
+            store.patchThread((thread) => (thread.sessionId === sessionId
+              ? mergeTranscriptMessages(thread, data.messages)
+              : thread));
+          } catch { /* transient: next tick retries */ }
+        };
+        void pull();
+        timer = setInterval(() => {
+          if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void pull();
+        }, 2500);
+        return () => { stopped = true; clearInterval(timer); };
+      }, [cli, sessionId, busy, showTerm]);
       // 体检 (health check): one click answers "why can't I use that agent" —
       // missing binary, wrong path, or a workdir that no longer exists.
       const [showHealth, setShowHealth] = React.useState(false);
@@ -2863,6 +2944,10 @@ function menuIcon(name) {
         }
       };
       const [modelNote, setModelNote] = React.useState('');
+      // 刷新/重开面板时若服务端还在跑，会把 busy 接回来；但接回来的这一轮
+      // 没有本页的 fetch 读取器，进程结束后 finally 不会执行 —— 必须自己轮询
+      // 服务端把 busy 清掉，否则会永远显示「还在工作」并挡住 Codex 自动同步。
+      const [restoredRunning, setRestoredRunning] = React.useState(false);
       // Follow the bottom only while the reader is already there; never yank the
       // view away from text someone is reading.
       const stickRef = React.useRef(true);
@@ -2879,7 +2964,10 @@ function menuIcon(name) {
             // 所以要把「它还在跑」接回来：发送键变「停止」，用户随时能真的停。
             if (data.running && data.running.running) {
               STORES[cli].set({ busy: true });
+              setRestoredRunning(true);
               setModelNote(`上一轮还在跑（已 ${data.running.seconds} 秒）——点发送键可以停止它`);
+            } else {
+              setRestoredRunning(false);
             }
             // An old host does not know a newer agent and answers as if it were
             // claude (models, icon, history). Listing another CLI's models here
@@ -2907,6 +2995,36 @@ function menuIcon(name) {
           .catch(() => { /* the box still accepts a manual name */ });
         return () => { alive = false; };
       }, [cli]);
+
+      // 接管来的「上一轮还在跑」：每 2.5 秒问一次服务端，进程结束就把 busy 放下。
+      React.useEffect(() => {
+        if (!restoredRunning) return undefined;
+        let alive = true;
+        let timer = null;
+        const check = async () => {
+          if (!alive) return;
+          try {
+            const res = await fetch(`/dsh-ai-panel/models?cli=${cli}`);
+            const data = await res.json();
+            if (!alive) return;
+            if (data.ok && !(data.running && data.running.running)) {
+              setRestoredRunning(false);
+              STORES[cli].set({ busy: false });
+              setModelNote((prev) => (prev.startsWith('上一轮还在跑') ? '' : prev));
+              void BUSY_HUB.tick?.();
+              return;
+            }
+          } catch { /* host asleep: keep polling */ }
+          timer = setTimeout(check, 2500);
+        };
+        timer = setTimeout(check, 2500);
+        return () => { alive = false; if (timer) clearTimeout(timer); };
+      }, [cli, restoredRunning]);
+
+      // busy 已经落下时，别让旧的「上一轮还在跑」提示赖在输入框上。
+      React.useEffect(() => {
+        if (!busy) setModelNote((prev) => (prev.startsWith('上一轮还在跑') ? '' : prev));
+      }, [busy]);
 
       // Only follow new output when the reader is already at the bottom.
       React.useEffect(() => {
@@ -3046,7 +3164,10 @@ function menuIcon(name) {
         abortRef.current = null;
         if (controller) controller.abort();
         store.set({ busy: false });
+        setRestoredRunning(false);
+        setModelNote((prev) => (prev.startsWith('上一轮还在跑') ? '' : prev));
         patchLast((message) => ({ ...message, error: message.error || '已停止', done: true }));
+        void BUSY_HUB.tick?.();
       };
 
       /** Save the open conversation as Markdown. */
@@ -3160,10 +3281,10 @@ function menuIcon(name) {
       const noteWriterConflict = (text) => {
         const raw = String(text ?? '');
         if (!/already has an active writer/i.test(raw)) return raw;
-        // The lock belongs to a codex process that survived a Stop; resuming that
-        // thread can never succeed, so start the next send on a fresh session.
-        store.patchThread((thread) => ({ ...thread, sessionId: null }));
-        return '上一轮的 codex 进程没退干净，还占着这个会话（thread-store conflict）。已自动切成新会话，本面板的历史都在，重发一次就行。';
+        // ★ 2026-12-20：绝不能因为撞锁就清掉 sessionId / 另开新会话——那会把
+        //   同一个 Codex 会话硬拆成两半，终端与对话再也同步不起来。保留线程，
+        //   把真实原因说清楚：另一个 Codex 客户端（通常是终端页签）正在写它。
+        return '这个 Codex 会话正被另一个 Codex 客户端占用（多半是开着的终端页签，或外部终端里的 codex resume）。请先退出那个终端/等它这一轮结束再重试；记录都还在同一个会话里，不会另开新会话。';
       };
 
       /** Drop one queued message. */
@@ -3222,6 +3343,7 @@ function menuIcon(name) {
         const sessionId = current.sessionId;
         store.set({ busy: true, input: '' });
         setAttachments([]);
+        setModelNote('');
         store.patchThread((thread) => ({
           ...thread,
           title: thread.title || shownText.slice(0, 80),
@@ -3332,6 +3454,7 @@ function menuIcon(name) {
         } finally {
           abortRef.current = null;
           store.set({ busy: false });
+          setRestoredRunning(false);
           patchLast((message) => ({ ...message, done: true }));
           const pending = STORES[cli].get().queue || [];
           const next = pending[0];
@@ -3339,7 +3462,10 @@ function menuIcon(name) {
             store.set({ queue: pending.slice(1) });
             setModelNote('');
             setTimeout(() => { void send(next); }, 50);
+          } else {
+            setModelNote((prev) => (prev.startsWith('上一轮还在跑') ? '' : prev));
           }
+          void BUSY_HUB.tick?.();
         }
       };
 
@@ -3606,7 +3732,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v80'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v82'),
         h('div', { className: 'ap-actions' },
           h('button', {
             className: `ap-chip${showHome ? ' is-on' : ''}`,
@@ -3874,7 +4000,15 @@ function menuIcon(name) {
                 })()))
               : null))
         : null,
-      showTerm ? h(PtyTerminal, { key: `term-${cli}`, cli, session: sessionId || '' }) : null,
+      showTerm ? h(PtyTerminal, {
+        key: `term-${cli}-${activeKey}`,
+        cli,
+        session: sessionId || '',
+        onSession: (id) => {
+          if (cli !== 'codex' || !id) return;
+          store.patchThread((thread) => (thread.sessionId ? thread : { ...thread, sessionId: id, updatedAt: Date.now() }));
+        },
+      }) : null,
       h('div', { className: 'ap-body', ref: scrollRef, onScroll: onBodyScroll, style: showTerm ? { display: 'none' } : undefined },
       messages.length === 0
         ? h('div', { className: 'ap-empty' },
@@ -3897,9 +4031,11 @@ function menuIcon(name) {
           const turnArtifacts = message.role === 'assistant' && Array.isArray(message.artifacts)
             ? message.artifacts.filter((item) => item && typeof item.path === 'string' && item.path && !isNoiseTurnArtifact(item.path) && !collectArtifactPaths(viewText).includes(item.path))
             : [];
+          // 有产物（本轮产物或正文里提到的文件）的一轮：让消息列撑满，产物卡片才不会被短回答挤成一小条。
+          const hasArtifacts = turnArtifacts.length > 0 || (message.role === 'assistant' && Boolean(message.text) && collectArtifactPaths(message.text).length > 0);
           return h('div', {
           key: index,
-          className: `ap-turn${message.role === 'user' ? ' is-user' : ''}${openuiBlocks.length ? ' has-openui' : ''}`,
+          className: `ap-turn${message.role === 'user' ? ' is-user' : ''}${openuiBlocks.length ? ' has-openui' : ''}${hasArtifacts ? ' has-artifacts' : ''}`,
           'data-user': message.role === 'user' ? '1' : '0',
         },
         h('div', { className: 'ap-col' },
@@ -4207,11 +4343,13 @@ function menuIcon(name) {
       }
       return {
         get: () => snapshot,
+        // 本地一轮刚结束时立刻刷新一次，不必等下一个 5 秒轮询。
+        tick: () => tick(),
         subscribe: (notify) => {
           listeners.add(notify)
           if (!timer) {
             void tick()
-            timer = setInterval(tick, 5000)
+            timer = setInterval(tick, 2000)
           }
           return () => {
             listeners.delete(notify)
@@ -4491,6 +4629,307 @@ function menuIcon(name) {
     const OpenCodeIcon = (props) => h(SidebarIcon, { ...props, cli: 'opencode' });
     const McodeIcon = (props) => h(SidebarIcon, { ...props, cli: 'mcode' });
 
+    // ---------- 模型枢纽（apihub）设置页 ----------
+    const HUB_CSS = `
+.ap-hub{height:100%;max-height:100vh;min-height:0;box-sizing:border-box;overflow-y:auto;overflow-x:auto;overscroll-behavior:contain;padding:22px 26px 48px;color:inherit;font-size:13px;line-height:1.55}
+.ap-hub>div{max-width:1180px;margin-left:auto;margin-right:auto}
+.ap-hub h2{font-size:18px;margin:0 0 4px;font-weight:600}
+.ap-hub .sub{opacity:.62;font-size:12px;margin-bottom:14px}
+.ap-hub .tabs{display:flex;gap:6px;margin:14px 0 16px;flex-wrap:wrap;justify-content:center}
+.ap-hub .tab{padding:6px 14px;border-radius:8px;border:1px solid rgba(127,127,127,.28);background:transparent;color:inherit;cursor:pointer;font-size:13px}
+.ap-hub .tab.on{background:rgba(127,127,127,.18);border-color:rgba(127,127,127,.55);font-weight:600}
+.ap-hub .card{border:1px solid rgba(127,127,127,.25);border-radius:10px;padding:14px 16px;margin-bottom:12px;background:rgba(127,127,127,.05)}
+.ap-hub .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.ap-hub .grow{flex:1 1 auto}
+.ap-hub .muted{opacity:.62;font-size:12px}
+.ap-hub .btn{padding:5px 12px;border-radius:7px;border:1px solid rgba(127,127,127,.35);background:rgba(127,127,127,.1);color:inherit;cursor:pointer;font-size:12px}
+.ap-hub .btn.pri{background:#2563eb;border-color:#2563eb;color:#fff}
+.ap-hub .btn.danger{color:#dc2626;border-color:rgba(220,38,38,.4)}
+.ap-hub .btn:disabled{opacity:.45;cursor:default}
+.ap-hub input[type=text],.ap-hub input[type=password],.ap-hub input[type=number],.ap-hub select,.ap-hub textarea{background:rgba(127,127,127,.1);border:1px solid rgba(127,127,127,.3);border-radius:6px;color:inherit;padding:5px 8px;font-size:12px;min-width:0}
+.ap-hub select{background:#151b23;color:#e2e8f0;color-scheme:dark;cursor:pointer}
+.ap-hub select option{background-color:#151b23;color:#e2e8f0}
+.ap-hub select option:checked{background-color:#1e3a5f;color:#ffffff}
+.ap-hub select option:disabled{color:#64748b}
+.ap-hub input[type=text],.ap-hub input[type=password]{min-width:190px}
+.ap-hub label.fld{display:flex;flex-direction:column;gap:3px;font-size:12px;opacity:.85}
+.ap-hub table{width:100%;border-collapse:collapse;font-size:12px}
+.ap-hub th,.ap-hub td{text-align:left;padding:6px 8px;border-bottom:1px solid rgba(127,127,127,.18);vertical-align:top}
+.ap-hub th{opacity:.6;font-weight:500}
+.ap-hub .tag{display:inline-block;padding:1px 7px;border-radius:10px;background:rgba(127,127,127,.16);font-size:11px;margin-right:4px}
+.ap-hub .tag.ok{background:rgba(22,163,74,.18);color:#16a34a}
+.ap-hub .tag.warn{background:rgba(217,119,6,.18);color:#d97706}
+.ap-hub .tag.bad{background:rgba(220,38,38,.16);color:#dc2626}
+.ap-hub .err{padding:8px 12px;border-radius:8px;background:rgba(220,38,38,.12);border:1px solid rgba(220,38,38,.35);color:#dc2626;margin-bottom:10px;white-space:pre-wrap}
+.ap-hub .ok{padding:8px 12px;border-radius:8px;background:rgba(22,163,74,.12);border:1px solid rgba(22,163,74,.35);color:#16a34a;margin-bottom:10px;white-space:pre-wrap}
+.ap-hub .seat{border:1px solid rgba(127,127,127,.22);border-radius:9px;padding:10px 12px;margin-bottom:9px}
+.ap-hub .seat.direct{border-style:dashed;opacity:.9}
+.ap-hub .checks{display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0}
+.ap-hub .chk{display:flex;gap:4px;align-items:center;font-size:12px;cursor:pointer}
+.ap-hub code{font-family:ui-monospace,Consolas,monospace;font-size:11px;opacity:.8}
+`;
+
+    async function hubCall(action, body) {
+      const url = action ? `/dsh-ai-panel/hub?action=${encodeURIComponent(action)}` : '/dsh-ai-panel/hub';
+      const opt = body === undefined ? { credentials: 'same-origin' }
+        : { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) };
+      const res = await fetch(url, opt);
+      let data = null;
+      try { data = await res.json(); } catch { data = { ok: false, error: `HTTP ${res.status}` }; }
+      if (!res.ok || data?.ok === false) throw new Error(data?.error || `HTTP ${res.status}`);
+      return data;
+    }
+
+    function HubIcon({ size = 16 } = {}) {
+      return h('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true, style: { display: 'block', pointerEvents: 'none' } },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          h('circle', { cx: 12, cy: 12, r: 2.2 }),
+          h('circle', { cx: 5, cy: 6, r: 1.7 }), h('circle', { cx: 19, cy: 6, r: 1.7 }),
+          h('circle', { cx: 5, cy: 18, r: 1.7 }), h('circle', { cx: 19, cy: 18, r: 1.7 }),
+          h('path', { d: 'M6.4 7.1 10 10.4M17.6 7.1 14 10.4M6.4 16.9 10 13.6M17.6 16.9 14 13.6' })));
+    }
+
+    function HubField({ label, children }) {
+      return h('label', { className: 'fld' }, h('span', null, label), children);
+    }
+
+    function HubSeatEditor({ seat, models, effortChoices, onSaved }) {
+      const names = React.useMemo(() => [...new Set(models.filter((m) => m.enabled).map((m) => m.display_name || m.model_id).filter(Boolean))], [models]);
+      const [allowed, setAllowed] = React.useState(seat.allowed ?? []);
+      const [def, setDef] = React.useState(seat.defaultModel ?? '');
+      const [effort, setEffort] = React.useState(seat.effort ?? '');
+      const [msg, setMsg] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      React.useEffect(() => { setAllowed(seat.allowed ?? []); setDef(seat.defaultModel ?? ''); setEffort(seat.effort ?? ''); }, [seat.key, seat.syncedAt]);
+      const effortInfo = effortChoices?.[seat.key]?.[def] ?? { options: [], source: 'cli' };
+      const effortOptions = effortInfo.options ?? [];
+      const toggle = (name, on) => {
+        const next = on ? [...new Set([...allowed, name])] : allowed.filter((x) => x !== name);
+        setAllowed(next);
+        if (on && !def) setDef(name);
+        if (!on && def === name) setDef(next[0] ?? '');
+      };
+      const save = async () => {
+        setBusy(true); setMsg('');
+        try { await hubCall('assign', { seat: seat.key, allowed, defaultModel: def, effort }); setMsg('已保存（点「应用并同步」后生效）'); onSaved?.(); }
+        catch (e) { setMsg(`失败：${e.message}`); } finally { setBusy(false); }
+      };
+      return h('div', { className: 'seat' },
+        h('div', { className: 'row' },
+          h('b', null, seat.label), h('span', { className: 'tag' }, seat.protocol),
+          seat.hasToken ? h('span', { className: 'tag ok' }, `令牌 …${seat.tokenTail}`) : h('span', { className: 'tag warn' }, '尚未发令牌'),
+          h('span', { className: 'muted grow' }, seat.agent ? `agent: ${seat.agent}` : ''),
+          h('span', { className: 'muted' }, msg)),
+        h('div', { className: 'checks' }, names.map((name) => h('label', { key: name, className: 'chk' },
+          h('input', { type: 'checkbox', checked: allowed.includes(name), onChange: (e) => toggle(name, e.target.checked) }),
+          h('span', null, name)))),
+        h('div', { className: 'row' },
+          h(HubField, { label: '默认模型' }, h('select', { value: def, onChange: (e) => {
+            const next = e.target.value;
+            setDef(next);
+            const nextOpts = effortChoices?.[seat.key]?.[next]?.options ?? [];
+            if (effort && !nextOpts.includes(effort)) setEffort('');
+          } },
+            h('option', { value: '' }, '— 请选择 —'),
+            allowed.map((n) => h('option', { key: n, value: n }, n)))),
+          h(HubField, { label: '思维档位（可选）' }, h('select', {
+            value: effort,
+            style: { width: 150, minWidth: 0 },
+            title: effortInfo.source === 'model' ? '选项来自该模型声明的档位（已按本席位 CLI 支持的档位过滤）' : '该模型没有可读的档位元数据，显示本席位 CLI 支持的档位',
+            onChange: (e) => setEffort(e.target.value),
+          },
+            h('option', { value: '' }, '默认（跟随 CLI 配置）'),
+            effortOptions.map((lv) => h('option', { key: lv, value: lv }, lv)),
+            effort && !effortOptions.includes(effort)
+              ? h('option', { key: '__legacy', value: effort }, `${effort}（已保存，不在可选档位）`)
+              : null)),
+          h('div', { className: 'grow' }),
+          h('button', { className: 'btn', disabled: busy || !allowed.length || !def, onClick: save }, busy ? '保存中…' : '保存分配')));
+    }
+
+    function HubPanel() {
+      const [snap, setSnap] = React.useState(null);
+      const [tab, setTab] = React.useState('channels');
+      const [loading, setLoading] = React.useState(true);
+      const [error, setError] = React.useState('');
+      const [notice, setNotice] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const [chDraft, setChDraft] = React.useState(null);
+      const [mdDraft, setMdDraft] = React.useState(null);
+      const [applyReport, setApplyReport] = React.useState(null);
+
+      const load = React.useCallback(async () => {
+        setLoading(true);
+        try { const j = await hubCall(''); setSnap(j); setError(''); }
+        catch (e) { setError(String(e?.message ?? e)); }
+        finally { setLoading(false); }
+      }, []);
+      React.useEffect(() => { load(); }, [load]);
+
+      const act = async (action, body, okMsg) => {
+        setBusy(true); setError(''); setNotice('');
+        try {
+          const r = await hubCall(action, body);
+          if (okMsg) setNotice(okMsg);
+          await load();
+          return r;
+        } catch (e) { setError(String(e?.message ?? e)); return null; }
+        finally { setBusy(false); }
+      };
+
+      if (loading && !snap) return h('div', { className: 'ap-hub' }, h('style', null, HUB_CSS), h('div', { className: 'muted' }, '正在读取模型枢纽…'));
+      if (!snap) return h('div', { className: 'ap-hub' }, h('style', null, HUB_CSS), h('div', { className: 'err' }, error || '读取失败'));
+      const { channels, models, seats, mcode, usage, gateway, admin } = snap;
+      const tabs = [['channels', '渠道 / 供应商'], ['models', '模型池'], ['seats', '席位分配'], ['sync', '同步与用量']];
+
+      const submitChannel = async () => {
+        const d = chDraft;
+        const r = await act('channel', { ...d, id: d.id || 0, priority: Number(d.priority || 100), enabled: d.enabled !== false }, d.id ? '渠道已更新' : '渠道已添加');
+        if (r) setChDraft(null);
+      };
+      const submitModel = async () => {
+        const d = mdDraft;
+        const r = await act('model', { ...d, id: d.id || 0, channel_id: Number(d.channel_id || 0), context_len: Number(d.context_len || 0), enabled: d.enabled !== false }, d.id ? '模型已更新' : '模型已添加');
+        if (r) setMdDraft(null);
+      };
+      const applyAll = async () => {
+        setBusy(true); setError(''); setNotice(''); setApplyReport(null);
+        try {
+          const r = await hubCall('apply', {});
+          setApplyReport(r); setNotice('已应用到 apihub 并同步六席配置'); await load();
+        } catch (e) { setError(String(e?.message ?? e)); } finally { setBusy(false); }
+      };
+
+      const tabsBar = h('div', { className: 'tabs' }, tabs.map(([k, label]) => h('button', { key: k, className: `tab${tab === k ? ' on' : ''}`, onClick: () => setTab(k) }, label)));
+      const statusRow = h('div', { className: 'row', style: { marginBottom: 10 } },
+        gateway.reachable ? h('span', { className: 'tag ok' }, '网关在线') : h('span', { className: 'tag bad' }, '网关不可达'),
+        admin.available ? h('span', { className: 'tag ok' }, '管理接口已连接') : h('span', { className: 'tag warn' }, '管理接口未连接'),
+        h('code', null, gateway.baseUrl || '未配置 router.baseUrl'),
+        h('span', { className: 'muted grow' }, gateway.error || admin.error || ''));
+      const headRow = h('div', { className: 'row' },
+        h('div', { className: 'grow' },
+          h('h2', null, '模型枢纽'),
+          h('div', { className: 'sub' }, 'apihub 网关 · 渠道与密钥只在这里配一次；六个枢纽席位自动同步。MiniMax Code 直连官方，不在此列。')),
+        h('button', { className: 'btn', onClick: load, disabled: loading }, loading ? '刷新中…' : '刷新'));
+
+      let body = null;
+      if (tab === 'channels') {
+        const rows = channels.map((c) => h('tr', { key: c.id },
+          h('td', null, h('b', null, c.name), c.note ? h('div', { className: 'muted' }, c.note) : null),
+          h('td', null, h('span', { className: 'tag' }, c.protocol)),
+          h('td', null, h('code', null, c.base_url)),
+          h('td', null, h('code', null, c.key_fp || '—')),
+          h('td', null, c.priority),
+          h('td', null, c.enabled ? h('span', { className: 'tag ok' }, '启用') : h('span', { className: 'tag' }, '停用')),
+          h('td', null,
+            h('button', { className: 'btn', onClick: () => setChDraft({ ...c, api_key: '' }) }, '编辑'),
+            ' ',
+            h('button', { className: 'btn danger', disabled: busy, onClick: () => act('channel-delete', { id: c.id }, '渠道已删除') }, '删除'))));
+        let draftBox = null;
+        if (chDraft) {
+          draftBox = h('div', { className: 'card' },
+            h('div', { className: 'row' },
+              h(HubField, { label: '名称' }, h('input', { type: 'text', value: chDraft.name, onChange: (e) => setChDraft({ ...chDraft, name: e.target.value }) })),
+              h(HubField, { label: '协议' }, h('select', { value: chDraft.protocol, onChange: (e) => setChDraft({ ...chDraft, protocol: e.target.value }) }, snap.protocols.map((p) => h('option', { key: p.v, value: p.v }, p.n)))),
+              h(HubField, { label: 'Base URL' }, h('input', { type: 'text', value: chDraft.base_url, placeholder: 'https://…/v1', style: { minWidth: 260 }, onChange: (e) => setChDraft({ ...chDraft, base_url: e.target.value }) }))),
+            h('div', { className: 'row', style: { marginTop: 8 } },
+              h(HubField, { label: chDraft.id ? 'API Key（留空=不改）' : 'API Key' }, h('input', { type: 'password', autoComplete: 'new-password', value: chDraft.api_key, onChange: (e) => setChDraft({ ...chDraft, api_key: e.target.value }) })),
+              h(HubField, { label: '优先级（小者优先）' }, h('input', { type: 'number', value: chDraft.priority, style: { width: 90, minWidth: 0 }, onChange: (e) => setChDraft({ ...chDraft, priority: e.target.value }) })),
+              h(HubField, { label: '备注' }, h('input', { type: 'text', value: chDraft.note, onChange: (e) => setChDraft({ ...chDraft, note: e.target.value }) })),
+              h('label', { className: 'chk' }, h('input', { type: 'checkbox', checked: chDraft.enabled !== false, onChange: (e) => setChDraft({ ...chDraft, enabled: e.target.checked }) }), '启用'),
+              h('div', { className: 'grow' }),
+              h('button', { className: 'btn pri', disabled: busy || !chDraft.name || !chDraft.base_url, onClick: submitChannel }, '保存渠道'),
+              h('button', { className: 'btn', onClick: () => setChDraft(null) }, '取消')));
+        }
+        body = h('div', null,
+          h('div', { className: 'row', style: { marginBottom: 8 } },
+            h('div', { className: 'grow muted' }, `${channels.length} 条渠道 · 密钥加密存 apihub，仅显示指纹`),
+            h('button', { className: 'btn pri', onClick: () => setChDraft({ name: '', protocol: 'openai-chat', base_url: '', api_key: '', priority: 100, enabled: true, note: '' }) }, '新增渠道')),
+          draftBox,
+          h('div', { className: 'card' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, '名称'), h('th', null, '协议'), h('th', null, 'Base URL'), h('th', null, '密钥指纹'), h('th', null, '优先级'), h('th', null, '状态'), h('th', null, ''))),
+            h('tbody', null, rows))));
+      } else if (tab === 'models') {
+        const rows = models.map((m) => h('tr', { key: m.id },
+          h('td', null, h('b', null, m.display_name || m.model_id)),
+          h('td', null, h('code', null, m.model_id)),
+          h('td', null, m.channel_name || (channels.find((c) => c.id === m.channel_id)?.name) || m.channel_id),
+          h('td', null, h('span', { className: 'tag' }, m.channel_protocol || '—')),
+          h('td', null, m.context_len || '—'),
+          h('td', null, m.enabled ? h('span', { className: 'tag ok' }, '可用') : h('span', { className: 'tag' }, '停用')),
+          h('td', null,
+            h('button', { className: 'btn', onClick: () => setMdDraft({ ...m, display_name: m.display_name || '', enabled: m.enabled !== false }) }, '编辑'),
+            ' ',
+            h('button', { className: 'btn danger', disabled: busy, onClick: () => act('model-delete', { id: m.id }, '模型已删除') }, '删除'))));
+        let draftBox = null;
+        if (mdDraft) {
+          draftBox = h('div', { className: 'card' },
+            h('div', { className: 'row' },
+              h(HubField, { label: '渠道' }, h('select', { value: mdDraft.channel_id, onChange: (e) => setMdDraft({ ...mdDraft, channel_id: e.target.value }) }, channels.map((c) => h('option', { key: c.id, value: c.id }, c.name)))),
+              h(HubField, { label: '上游 model_id' }, h('input', { type: 'text', value: mdDraft.model_id, onChange: (e) => setMdDraft({ ...mdDraft, model_id: e.target.value }) })),
+              h(HubField, { label: '显示名（可空=同 model_id）' }, h('input', { type: 'text', value: mdDraft.display_name, onChange: (e) => setMdDraft({ ...mdDraft, display_name: e.target.value }) })),
+              h(HubField, { label: '上下文长度' }, h('input', { type: 'number', value: mdDraft.context_len, style: { width: 110, minWidth: 0 }, onChange: (e) => setMdDraft({ ...mdDraft, context_len: e.target.value }) })),
+              h('label', { className: 'chk' }, h('input', { type: 'checkbox', checked: mdDraft.enabled !== false, onChange: (e) => setMdDraft({ ...mdDraft, enabled: e.target.checked }) }), '启用'),
+              h('div', { className: 'grow' }),
+              h('button', { className: 'btn pri', disabled: busy || !mdDraft.channel_id || !mdDraft.model_id, onClick: submitModel }, '保存模型'),
+              h('button', { className: 'btn', onClick: () => setMdDraft(null) }, '取消')));
+        }
+        body = h('div', null,
+          h('div', { className: 'row', style: { marginBottom: 8 } },
+            h('div', { className: 'grow muted' }, `${models.length} 个模型`),
+            h('button', { className: 'btn pri', onClick: () => setMdDraft({ channel_id: channels[0]?.id ?? 0, model_id: '', display_name: '', context_len: 0, enabled: true }) }, '新增模型')),
+          draftBox,
+          h('div', { className: 'card' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, '显示名'), h('th', null, '上游 model_id'), h('th', null, '渠道'), h('th', null, '协议'), h('th', null, '上下文'), h('th', null, '状态'), h('th', null, ''))),
+            h('tbody', null, rows))));
+      } else if (tab === 'seats') {
+        body = h('div', null,
+        h('div', { className: 'muted', style: { marginBottom: 8 } }, '六个枢纽席位各自独立令牌；勾选可用模型并选默认。保存后点「同步与用量 → 应用并同步六席」才会推到 apihub 和各家 CLI。思维档位从模型元数据读取（读不到的按该 CLI 支持的档位列出），只在派塔台对话没有单独选档时作为默认；外部 CLI 直接运行仍用它自己的配置。'),
+        seats.map((seat) => h(HubSeatEditor, { key: seat.key, seat, models, effortChoices: snap.effortChoices, onSaved: load })),
+          h('div', { className: 'seat direct' },
+            h('div', { className: 'row' }, h('b', null, mcode.label), h('span', { className: 'tag warn' }, '直连 MiniMax 官方'), h('span', { className: 'muted grow' }, mcode.note)),
+            h('div', { className: 'muted', style: { marginTop: 6 } }, `官方模型（mcode 自己管理）：${mcode.models.join(' · ')}`)));
+      } else {
+        let reportBox = null;
+        if (applyReport) {
+          reportBox = h('div', { style: { marginTop: 10 } },
+            h('div', { className: 'muted' }, 'apihub 席位：'),
+            (applyReport.seats ?? []).map((s) => h('div', { key: s.seat, className: 'muted' }, `· ${s.seat} → ${s.agent}（${s.tokenCreated ? '新令牌' : '沿用令牌'}），允许 ${s.allowed} 个模型，默认 ${s.defaultModel}`)),
+            h('div', { className: 'muted', style: { marginTop: 6 } }, 'CLI 同步：'),
+            (applyReport.sync ?? []).map((s) => h('div', { key: s.seat, className: 'muted' }, `· ${s.seat}: ${s.ok ? '已同步' : '失败 ' + (s.error || '')}`)));
+        }
+        let recentBox = h('div', { className: 'muted' }, '暂无请求记录');
+        if (usage?.recent?.length) {
+          const urows = usage.recent.map((r, i) => h('tr', { key: i },
+            h('td', null, r.ts), h('td', null, r.agent_name || '—'), h('td', null, r.model_name || '—'),
+            h('td', null, h('span', { className: `tag${r.status >= 200 && r.status < 300 ? ' ok' : r.status >= 400 ? ' bad' : ''}` }, r.status)),
+            h('td', null, `${r.latency_ms ?? 0}ms`), h('td', { className: 'muted' }, (r.err_msg || '').slice(0, 120))));
+          recentBox = h('table', null,
+            h('thead', null, h('tr', null, h('th', null, '时间'), h('th', null, '席位'), h('th', null, '模型'), h('th', null, '状态'), h('th', null, '耗时'), h('th', null, '错误'))),
+            h('tbody', null, urows));
+        }
+        body = h('div', null,
+          h('div', { className: 'card' },
+            h('div', { className: 'row' },
+              h('div', { className: 'grow' },
+                h('b', null, '应用并同步六席'),
+                h('div', { className: 'muted' }, '按「席位分配」为六席建/复用 apihub agent 与令牌、写 ACL/默认模型，并重写各家 router 配置（写前备份）。mcode 不动。')),
+              h('button', { className: 'btn pri', disabled: busy, onClick: applyAll }, busy ? '同步中…' : '应用并同步六席')),
+            reportBox),
+          h('div', { className: 'card' }, h('b', null, '最近请求'), recentBox));
+      }
+
+      return h('div', { className: 'ap-hub' },
+        h('style', null, HUB_CSS),
+        headRow,
+        statusRow,
+        error ? h('div', { className: 'err' }, error) : null,
+        notice ? h('div', { className: 'ok' }, notice) : null,
+        tabsBar,
+        body);
+
+    }
+
     return {
       inject: ['slots'],
       apply(ctx) {
@@ -4515,6 +4954,7 @@ function menuIcon(name) {
           { id: 'ai-openclaw', label: 'OpenClaw', icon: OpenClawIcon, panel: OpenClawPanel },
           { id: 'ai-opencode', label: 'OpenCode', icon: OpenCodeIcon, panel: OpenCodePanel },
           { id: 'ai-mcode', label: 'MiniMax Code', icon: McodeIcon, panel: McodePanel },
+          { id: 'ai-hub', label: '模型枢纽', icon: HubIcon, panel: HubPanel },
         ];
         for (const entry of entries) {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({

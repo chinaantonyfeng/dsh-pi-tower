@@ -139,7 +139,7 @@ export function syncRouterModels(config) {
     const file = path.join(os.homedir(), '.config', 'opencode', 'opencode.jsonc')
     const data = readJson(file)
     if (data?.provider?.router) {
-      data.provider.router.models = Object.fromEntries(models.map((id) => [id, { name: id, limit: { context: ctxOf(id) } }]))
+      data.provider.router.models = Object.fromEntries(models.map((id) => [id, { name: id, limit: { context: ctxOf(id), output: outputOf(id) } }]))
       const cur = String(data.model ?? '')
       if (cur.startsWith('router/') && !models.includes(cur.slice('router/'.length))) data.model = `router/${models[0]}`
       backupOnce(file)
@@ -264,6 +264,19 @@ function ctxOf(id) {
   return String(id).startsWith('MiniMax') ? 204800 : 500000
 }
 
+/**
+ * opencode 1.19.6 把 `limit.output` 当成模型声明的必填项：缺一个模型就会整份
+ * 配置判为 invalid（`Missing key provider.router.models.<id>.limit.output`），
+ * 席位连进程都起不来（2026-12-22 实测）。这里给出保守的输出上限：
+ * 只是本地声明，取各家公开规格里肯定支持的值，宁小勿大（写大了会被上游拒）。
+ */
+function outputOf(id) {
+  const name = String(id)
+  if (name.startsWith('MiniMax')) return 128000
+  if (/^xing/i.test(name)) return 32768
+  return 65536
+}
+
 /** pi: `models.json` 的 providers 段由模型中心生成（其它键原样保留）。 */
 function syncPi(hub) {
   const file = path.join(os.homedir(), '.pi', 'agent', 'models.json')
@@ -313,7 +326,7 @@ function syncOpencode(hub) {
     npm: '@ai-sdk/openai-compatible',
     name: provider.label,
     options: { baseURL: provider.openaiBaseUrl, apiKey: `{env:${provider.apiKeyEnv}}` },
-    models: Object.fromEntries(provider.models.map((id) => [id, { name: id, limit: { context: ctxOf(id) } }])),
+    models: Object.fromEntries(provider.models.map((id) => [id, { name: id, limit: { context: ctxOf(id), output: outputOf(id) } }])),
   }]))
   const saved = backup(file, 'modelhub')
   fs.writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
@@ -466,10 +479,12 @@ function syncClaude(hub, config) {
  * claude 每次换模型都得落到它自己的 settings.json 里（运行时环境变量盖不过去），
  * 所以面板在发一轮之前调用这里，把通道 + 模型写进去，再起进程。
  */
-export function applyClaude(hub, config, providerKey, model) {
+export function applyClaude(hub, config, providerKey, model, options = {}) {
   const provider = hub.find((item) => item.key === providerKey)
   if (!provider) return { skipped: 'no-provider' }
-  const token = credentialValue(provider.apiKeyEnv)
+  // options.token：模型枢纽模式下按席位注入各自的 apihub 令牌（明文只写进
+  // Claude 自己的 settings.json，与它原本的机制一致；不在日志/响应里回显）。
+  const token = String(options.token ?? '').trim() || credentialValue(provider.apiKeyEnv)
   if (!token) return { skipped: `no-key:${provider.apiKeyEnv}` }
 
   const files = [path.join(os.homedir(), '.claude', 'settings.json')]

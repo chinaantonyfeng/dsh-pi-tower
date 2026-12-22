@@ -3,13 +3,15 @@
 在一个界面里调用七个 AI 编程命令行助手：**Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code**。
 
 > 本项目是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**第三方插件**，
-> 不是 DeepSeek 官方出品，也未获其背书。已在 DSH **0.3.0-rc.2** 上验证；
+> 不是 DeepSeek 官方出品，也未获其背书。已在 DSH **0.3.0-rc.4** 上验证；
 > DSH 官方声明目前处于 developer preview，会有兼容性破坏性变更。
 
 ## 它做什么
 
 - **统一对话**：像聊天一样给任意一家派任务，支持会话续接、回顾、复制。
 - **模型中心**：一份通道清单统管六家的模型与通道（vectide / MiniMax 国内 / TeleAI；也支持指向你自己的 new-api 之类统一网关，按 `/v1/models` 实时目录选模型）。默认以各家 CLI 自己的配置为准 —— 只有你明确「设为默认」时才写回并先备份；MiniMax Code 保持用它自家的 MiniMax。
+- **模型枢纽（可选，需要 apihub 网关）**：在派塔台设置里直接管渠道 / 供应商、模型池，以及六个席位（Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode）各自能用哪些模型、默认模型和思维档位；点一次「应用并同步六席」，每席独立令牌、默认模型与模型表就写进各自 CLI 的配置（写前自动备份）。思维档位下拉从模型元数据读取，不让你手打。**MiniMax Code 直连 MiniMax 官方，不进枢纽、不发令牌、不记枢纽账**，在页面里单独一张固定卡片说明。详见下文「模型枢纽」。
+- **Codex 对话 ↔ 终端同步**：对话页和终端页签共用同一个 Codex 线程；在终端里继续聊，回到对话页会自动合并显示；从终端新建的会话也会把会话号回填到当前线程；两边同时占用同一会话时会明确提示，而不是误报「上一轮没退干净」。
 - **长对话不卡**：输入框只更新它自己 —— 打字不会重画整段对话，也不会每次按键都把全部会话重新存一遍。
 - **输入框「＋」是一个菜单**：「添加」图片或视频、看产物清单；「指令」压缩上下文、新建对话、停止这一轮、历史会话、导出为 Markdown、本会话成本、全部指令。键盘 ↑/↓ 选、Enter 执行、Esc 关闭。「压缩上下文」是让这家把当前对话压成一份交接摘要，再开一条新会话只带摘要继续（旧对话留在历史里）。
 - **统一终端**：真终端（xterm + node-pty），带 TUI 页签。
@@ -17,6 +19,7 @@
 - **OpenUI 卡片（试验）**：输入 `/openui <问题>` 让模型用 OpenUI Lang 把回答画成可交互卡片，点卡片上的按钮可把诉求填回输入框再追问。试点功能，不保证省 token，默认不开启。
 - **审批卡片**：要动你的文件，先问过你。
 - **状态可见**：侧栏状态点、「谁在飞」浮标、右侧提问刻度。
+- **收尾不靠进程「自觉」**：七个席位都以自己「本轮结束」的信号收尾（Claude 的 `result`、Pi 的 `agent_settled`、Codex 的 `turn.completed` / `turn.failed`、MiniMax Code 的 `exec.completed`，其余三家以输出流结束为准），进程若迟迟不退出会在宽限期后回收并记日志 —— 不会出现「CLI 已经答完、面板还一直显示工作中」。
 - **运维小工具**：体检（`/health`）、自动任务（`/bots`）、角色（`/persona`）、诊断（`/diag`）。
 - **自动发现**：装好插件就能找到本机已装的 CLI；没装的会告诉你怎么装。
 - **随附装机技能**：`skills/pi-tower/SKILL.md` —— 让 DSH 照着它帮你装 CLI、配模型、逐个验证。
@@ -25,7 +28,7 @@
 
 ## 安装
 
-1. 先装好 DeepSeek Harness，并确认能正常对话（本项目在 **0.3.0-rc.2** 上验证）。
+1. 先装好 DeepSeek Harness，并确认能正常对话（本项目在 **0.3.0-rc.4** 上验证）。
 2. 装上它，二选一：
    - **对 DSH 说一句话就行，不用先下载**：「用 `plugin_manager` 的 `install_bundle` 安装
      `git+https://github.com/chinaantonyfeng/dsh-pi-tower.git#<main 的完整 40 位提交号>`」。
@@ -45,9 +48,33 @@
 
 ## 依赖
 
-- DeepSeek Harness（验证过 0.3.0-rc.2）
+- DeepSeek Harness（验证过 0.3.0-rc.4）
 - Node.js（`node-pty` 是原生模块；若终端页签提示未安装，在插件目录执行 `npm i`）
 - 七家 CLI 各自安装（命令表在 `skills/pi-tower/SKILL.md`）
+- 可选：apihub 网关（只在使用「模型枢纽」时需要，见下一节）
+
+## 模型枢纽（可选，需要 apihub 网关）
+
+「模型枢纽」页是 apihub 网关的管理前台。apihub 是一套独立的 Go 网关（OpenAI Chat / OpenAI Responses / Anthropic Messages 三协议入口，按席位令牌做模型 ACL，并记录用量），**不随本仓库分发** —— 没接 apihub 时这一页只会显示「网关不可达」，派塔台其余功能不受影响。
+
+接法：
+
+1. 自己准备一个 apihub 网关（默认监听 `http://127.0.0.1:3111`），拿到它的管理令牌（通常是网关数据目录里的 `hub.tok`）。
+2. 在派塔台配置里写清三件事：
+
+   ```yaml
+   router:
+     baseUrl: 'http://127.0.0.1:3111'   # 六家 CLI 的 baseUrl 与枢纽管理接口同址
+     tokenEnv: LLM_ROUTER_KEY           # 公共回退令牌所在的凭据名（各席用自己的令牌时会被覆盖）
+   hubAdminTokenFile: '<apihub 数据目录>/hub.tok'
+   ```
+
+   也可以把 `hubAdminTokenFile` 换成在 DSH 凭据库设置 `HUB_ADMIN_TOKEN`（或写 `router.adminTokenFile`）。
+3. 重载插件后打开左侧「模型枢纽」，依次：**渠道 / 供应商**（名称、协议、baseUrl、API key、优先级、启用）→ **模型池**（上游模型 id、显示名、上下文长度）→ **席位分配**（勾选每席可用模型、选默认模型与思维档位）→ **同步与用量** 里点「应用并同步六席」。
+4. 同步会为六个席位各建一个 apihub agent 与独立令牌（`zh-…`，只存在本机 `~/.dsh/ai-panel-hub.json`，页面只显示尾号），并把令牌 / 默认模型 / 模型表写进 Claude Code、Codex、Hermes、Pi、OpenClaw、OpenCode 的配置，全部写前备份。**OpenClaw 的网关是独立常驻服务**，它读 `~/.openclaw/.env` 的 `LLM_ROUTER_KEY`，同步时会一并更新该键并在没有 OpenClaw 轮次运行时重启它的网关。
+5. MiniMax Code（mcode）不支持外来 API，**不参与**这套分配：它继续直连 MiniMax 官方，用自己的配置和官方模型（MiniMax-M4 / MiniMax-M3.1-Flash / DeepSeek-Flash，以已装版本为准）。
+
+> 安全提醒：枢纽的席位令牌与上游 API key 都是凭据。派塔台不回显上游 key 明文；`ai-panel-hub.json`、各 CLI 的配置备份与 `hub.tok` 都不要提交到公开仓库。
 
 ## 已知限制
 
@@ -57,6 +84,7 @@
 - MiniMax Code（mcode）仍在 0.x，参数与输出格式可能变化；面板不列出它的历史会话；面板只保证把图片随 `--file` 送到，**模型看不看得见图由模型决定**。
 - 图片附件目前只接入了四家（Codex、Claude Code、Hermes、MiniMax Code）；Pi、OpenCode、OpenClaw 的图片暂时传不过去。
 - 面板**只读**密钥（DSH 凭据库 / 环境变量 / `~/.mmx/config.json`），从不写入任何一家的记忆库。
+- 「模型枢纽」的同步是**用户明确点击「应用并同步六席」**时才会写各 CLI 配置的例外（写前备份；上游 key 只写进 apihub，由它加密存库）。
 - 交付产物通道**只读**，只允许读取各家自己工作目录里的白名单类型文件；代码类文件只打开所在文件夹、不会被执行；产物卡片识别回答里写出的绝对路径，此外「本轮产物」按修改时间自动发现，并用目录 / 文件名启发式过滤内部文件（不判断内容级相关性，策划稿等自己起名像交付物的文件仍可能列出）。
 
 ## 目录
@@ -65,6 +93,8 @@
 |---|---|
 | `index.js` | 服务端：七个 agent 的接入、路由、自动发现 |
 | `client.js` | 面板界面 |
+| `model-hub.js` | 模型中心：路由目录同步、各家模型表与默认模型写入 |
+| `hub-admin.js` | 模型枢纽后端：apihub 管理代理、渠道 / 模型 / 席位分配、六席令牌与配置同步 |
 | `discover.js` | 在本机寻找已安装 CLI 的可执行文件 |
 | `artifacts.js` | 交付产物的只读服务（文件预览、清单、打开所在文件夹） |
 | `cordis.patch.yml` | DSH 插件挂载配置 |
