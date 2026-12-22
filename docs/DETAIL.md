@@ -137,7 +137,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 
 ## 模型枢纽（可选，需要 apihub 网关）
 
-- **它是什么**：apihub 是独立的 Go 网关，提供 OpenAI Chat / OpenAI Responses / Anthropic Messages 三个协议入口，按席位令牌做模型 ACL 并记录用量。它**不随本仓库分发**；没配 `router.baseUrl` 或网关不在线时，「模型枢纽」页只显示网关不可达 / 管理接口未连接，其余功能不受影响。
+- **它是什么**：apihub 是独立的 Go 网关，提供 OpenAI Chat / OpenAI Responses / Anthropic Messages 三个协议入口，按席位令牌做模型 ACL 并记录用量。网关核心已单独开源在 [chinaantonyfeng/dsh-apihub](https://github.com/chinaantonyfeng/dsh-apihub)（MIT；仅网关与 REST 管理接口），本仓库不重复分发；没配 `router.baseUrl` 或网关不在线时，「模型枢纽」页只显示网关不可达 / 管理接口未连接，其余功能不受影响。
 - **四个子页**：渠道 / 供应商（名称、协议、baseUrl、上游 API key 掩码与指纹、优先级、启用）、模型池（上游 model id、显示名、上下文长度、启用）、席位分配（六个枢纽席位各自的可用模型、默认模型、思维档位；MiniMax Code 单独一张固定卡：直连官方、不走枢纽）、同步与用量（「应用并同步六席」、最近请求）。
 - **六个席位**：Claude Code（Anthropic Messages）、Codex（OpenAI Responses）、Hermes / OpenClaw / OpenCode（OpenAI Chat）、Pi（Anthropic Messages）。每个席位在 apihub 里有独立 agent 与 `zh-…` 令牌，状态只存本机 `~/.dsh/ai-panel-hub.json`（文件权限 600，接口只回令牌尾号）。
 - **单一真源**：派塔台设置是期望态，apihub SQLite 是运行态，六家 CLI 配置是派生态。上游 key 只经管理 API 写入 apihub（加密存库），派塔台不落明文。

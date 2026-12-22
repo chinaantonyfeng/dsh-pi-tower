@@ -55,7 +55,7 @@
 
 ## 模型枢纽（可选，需要 apihub 网关）
 
-「模型枢纽」页是 apihub 网关的管理前台。apihub 是一套独立的 Go 网关（OpenAI Chat / OpenAI Responses / Anthropic Messages 三协议入口，按席位令牌做模型 ACL，并记录用量），**不随本仓库分发** —— 没接 apihub 时这一页只会显示「网关不可达」，派塔台其余功能不受影响。
+「模型枢纽」页是 apihub 网关的管理前台。apihub 是一套独立的 Go 网关（OpenAI Chat / OpenAI Responses / Anthropic Messages 三协议入口，按席位令牌做模型 ACL，并记录用量），**网关核心已单独开源：[chinaantonyfeng/dsh-apihub](https://github.com/chinaantonyfeng/dsh-apihub)**（MIT；只有网关与 REST 管理接口，不含 Web 控制台 / 对话台）。本仓库不重复分发它的源码 —— 没接 apihub 时这一页只会显示「网关不可达」，派塔台其余功能不受影响。
 
 接法：
 
