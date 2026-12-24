@@ -74,7 +74,7 @@
 - **只读，且只放行白名单类型**（图片 / 视频 / 音频 / PDF / 网页 / 文本 / 代码 / Office / 压缩包），文件只能来自各家的工作目录。`.env`、`secret`、`credential`、`password`、`*.pem`、`id_rsa` 之类，以及 `.ssh`、`.git`、`node_modules`、`.dsh`、`.minimax` 等目录一律拒绝；符号链接不许跳出工作目录。「打开」用系统默认程序，**代码文件只打开它所在的文件夹，不会执行**。
 
 **放行**
-- **审批卡片**：claude 走自建 MCP 的 `--permission-prompt-tool`，点「允许 / 拒绝」直达 CLI；socket 断开即拒、120 秒超时，不会静默挂住。
+- **审批卡片**：claude 走自建 MCP 的 `--permission-prompt-tool`，点「允许 / 拒绝」直达 CLI；socket 断开即拒、120 秒超时，不会静默挂住。审批 MCP 路由 `/dsh-ai-panel/mcp` 对 Claude CLI 的本机回环请求匿名开放（Claude 无法携带 DSH 的网页凭据），但只接受 `127.0.0.1` / `::1` 来源（非回环 403），且 `tools/call` 需持有当轮随机 UUID 作为能力；`initialize` / `tools/list` 不暴露任何用户数据。
 - 其余 CLI 按各自的口令给「完全放行」（pi `trust`、opencode `--auto`、其余 `full`），可在面板里切换。
 
 **终端**
@@ -85,6 +85,7 @@
 
 **状态与遥控**
 - 侧栏每个 agent 图标上的**状态点**：谁在干活一目了然。
+- **七席升级提示**：侧栏行尾与体检列表里的绿色向上小箭头（只读检查 npm / GitHub 最新版本，详见下文）。
 - **「谁在飞」浮标**：窗口正中间顶部一条胶囊，列出正在跑的 agent 与已跑时长 —— 挂在页面上，**切到别的面板甚至回到主对话也还在**。
 - **提问刻度列**：对话右缘一列小横杠，一根 = 你的一次提问；滚动时高亮当前读到哪一次，点一下平滑跳过去。
 - **体检**：表头「体检」chip 一张状态卡（每个 agent 一行）—— 装没装、工作目录对不对、版本、今天跑了几轮、上轮多久、上次失败原因，缺什么直接给安装命令。
@@ -94,11 +95,14 @@
 - **自动任务**：给某个 agent 建定时任务（30/60/120/240 分钟）或**监听目录变化**触发，到点它自己跑。
 - **主动汇报**：它自己跑出来的结果进收件箱，并作为带「主动汇报」胶囊的消息出现在对话流里 —— 和你问的分得清。
 
+**飞书 IM（可选，内置）**
+- 五个席位（Claude Code / Codex / Pi / OpenCode / MiniMax Code）各接各的飞书机器人；扫码创建、同一会话、两端记录与来源标记，详见下文「内置飞书 IM」。
+
 ## 安装
 
 ```bash
 cd <插件目录>
-npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必须本机编译）
+npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 @larksuiteoapi/node-sdk / qrcode（原生模块必须本机编译）
 ```
 
 启用插件 → 左侧栏出现七个 agent 入口 → 点「体检」确认每个 CLI 的路径与工作目录。
@@ -146,6 +150,27 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 - **思维档位下拉**：`hub-admin.js` 从 DSH `cordis.patch.yml` 的 `reasoningEfforts` 与 Codex `models.json` 的 `supported_reasoning_levels` 读「这个模型声明了哪些档位」，再与各 CLI 接受的档位取交集；读不到模型元数据时退回 CLI 档位表。这里选的是派塔台对话的默认档位，外部终端里各家自管。
 - **无 apihub 时**：模型中心（旧的「设为默认」通道）仍可用；「模型枢纽」页的渠道 / 模型 / 分配保存会报「缺少 apihub 管理令牌」或「网关不可达」。
 
+## 内置飞书 IM（可选）
+
+- **定位**：派塔台自带的飞书长连接适配器，不是安装/复用 DSH-IM；参考了它「长连接 + 按聊天映射会话 + 写共享记录」的思路，代码在本仓库 `feishu-im.js` 中独立实现。只接入五个席位：`claude`、`codex`、`pi`、`opencode`、`mcode`；Hermes / OpenClaw 不纳入（它们有官方飞书插件）。
+- **文件与真源**：凭据在 `~/.dsh/ai-panel-im.json`（每席 enabled / appId / appSecret / allowedOpenIds / allowGroups / typingPermission）；共享线程在 `~/.dsh/ai-panel-threads.json`。线程 key 为 `im:<cli>:<chatId>`，字段含 cli、title、sessionId、origin、feishu `{chatId, chatType, ownerOpenId}` 与消息列表（每条带 id、seq、ts、role、text、origin、senderName、feishuMessageId、error、tools、done 等）。
+- **同一会话**：同一个 `chat_id` 永远落到同一条线程；线程的原生 `sessionId` 只接受非空值、且不会被不同值覆盖。电脑端与飞书读写同一条线程：飞书回合把回复回发原聊天并写回服务端线程；电脑端发起的回合只写共享线程并在 Web 显示，**绝不调用飞书发送接口**。浏览器 localStorage 只是缓存，服务端线程为准，每 2.5 秒拉取增量。
+- **串行与历史**：每席一条 Promise 队列；`executeTurn` 先等电脑端 `BUSY_CLI` 结束（最多 15 分钟）并留 700ms 给桌面同步 sessionId，再调与 `/chat` 相同的 `runHeadlessChat` 执行引擎（合成 POST `/dsh-ai-panel/chat`，等 SSE `done`）。喂给 CLI 的历史只取 `seq ≤ 本轮用户消息 seq` 的前 40 条，避免并发排队时把后面的问题混进上一轮上下文。
+- **入站处理**：`@larksuiteoapi/node-sdk` 的 `WSClient` + `EventDispatcher` 订阅 `im.message.receive_v1`；按 `message_id` 去重 10 分钟；只认 `sender_type=user`；白名单为空时首个发消息者自动成为主人并写入 `allowedOpenIds`；群聊默认忽略，除非开启 `allowGroups` 且消息 @ 了机器人；首版只处理 `text`，其他类型回一条说明。回复文本按 3200 字分段发送。
+- **扫码创建机器人**：`lark.registerApp({ createOnly:true, appPreset, addons:{ scopes:{tenant:[im:message.p2p_msg:readonly, im:message.group_at_msg:readonly, im:message:send_as_bot, im:message.reactions:write_only]}, events:{items:{tenant:['im.message.receive_v1']}} } })`，用 `qrcode` 生成二维码 dataURL 给前端；轮询成功拿到 `client_id/client_secret` 后自动保存并启动长连接。二维码 60 分钟过期，可取消/重试。
+- **输入提示（敲键盘的小黄人）**：飞书没有原生 typing 状态接口，采用「给用户入站消息加表情回应」：仅当该席 runtime `state === 'connected'` 且未关闭时，调用 `client.im.v1.messageReaction.create({ path:{message_id}, data:{reaction_type:{emoji_type:'OnIt'}} })`；回复发送完成或本轮失败后在 `finally` 里 `messageReaction.delete` 移除。离线不显示；创建请求有 8 秒兜底，超时后若晚到成功也会补删。缺权限（飞书错误 99991672）时静默降级、不影响回复，并把 `typingPermission` 记为 false。
+- **定向权限修复**：已存在的旧机器人若缺表情回复权限，`beginPermissionRepair(cli)` 调 `lark.registerApp({ appId: 现有appId, domain:'accounts.feishu.cn', addons:{ preset:false, scopes:{tenant:['im:message.reactions:write_only']} } })`（不带 createOnly / appPreset），生成「扫码开通输入提示权限」二维码；成功后仅补 `typingPermission:true` 并重连，不新建应用、不更换机器人。新建机器人的授权已包含该权限。
+- **界面**：每个支持席位右上角「飞书」打开配置抽屉（600px 渐变头图、卖点卡、大号飞书蓝渐变扫码主按钮、220px 二维码、手动凭据折叠、停用/清空/刷新）；历史线程列表带「飞书」蓝徽标，共享线程内每条消息标来源（飞书 / 电脑端）。面板版本徽标当前 `v84`。
+- **HTTP 接口**（都走宿主正常鉴权）：`GET/POST /dsh-ai-panel/im`（action: status / save / disable / clear / qr-start / qr-cancel / qr-repair-typing；响应永不包含 App Secret）；`GET/POST /dsh-ai-panel/shared-threads`（按 cli 拉取/合并共享线程，只接受电脑端来源的追加与更新，飞书来源以服务端为准）。
+- **边界**：App Secret 只在服务端读取；不写其他 CLI 配置；不把飞书线程写入 localStorage 以外的外部位置；不在电脑端回合调用飞书 API；飞书入站不新建浏览器线程，只更新服务端共享线程。
+
+## 七席升级提示（只读）
+
+- **模块**：`updates.js`（`UPDATE_TARGETS` 七席：claude / codex / hermes / pi / openclaw / opencode / mcode）。`probeInstalledVersions` 对 npm 管理的 CLI 读其 package.json 的 name+version，读不到时执行 `<cli> --version`（8 秒超时、隐藏窗口、只读）；Hermes 解析 `v1.0.4+1248.g<sha>` 形式的版本与提交号。
+- **上游查询**：六家查 npm registry `/latest`（npmmirror 优先、npmjs 兜底）；Hermes 查 GitHub `releases/latest`（正式 release）与 `commits/main`（源码 main 提交是否前进）。`compareVersions` 逐段比较数字，兼容 semver 与日期版本；`1.0.4+1248.gxxxx` 的 git 距离后缀不参与比较，源码版另看提交 sha 是否变化。
+- **缓存与接口**：`createUpdateChecker` 内存缓存，成功 TTL 5 分钟、全失败 60 秒后重试、单请求 8 秒超时；`GET /dsh-ai-panel/updates`（`?refresh=1` 强制重查）返回 `{ ok, checkedAt, agents:{cli:{installed, installedRaw, installedCommit, latest, latestVersion, available, source, release?, main?, error?, warning?}}, updatable:[...] }`。不写盘、不自动升级、不改任何 CLI 配置。
+- **界面**：前端 `UPDATE_HUB` 每 5 分钟拉取一次；`UpgradeMark` 为绿色圆底向上箭头，title 说明「已装 x，最新 y」，`UpgradeTrailing` 通过宿主 `sidebar.panellist.trailing` 槽按席位 id 注册（非交互、装饰性 aria-hidden，展开态 `marginRight:28` 让出宿主图钉位置，折叠态贴图标右上角）；体检列表版本号后也渲染同款 `UpgradeMark`。无新版或无网络时不显示，不影响其它功能。
+
 ## 七个席位的收尾与滞留进程回收
 
 - 每个席位用它自己的「本轮结束」信号收尾，而不是只等子进程退出：Claude `result`、Pi `agent_settled`、Codex `turn.completed` / `turn.failed`、MiniMax Code `exec.completed`；Hermes / OpenClaw / OpenCode 没有结构化结束事件，以 stdout 结束（EOF）后 250ms 为准。
@@ -166,7 +191,8 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit（原生模块，必�
 - **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 各家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
 - 给 Claude 的拒绝清单（`--settings`）是**运行时在本机生成**的 `~/.dsh/ai-panel-guardrails.claude.json`：拒绝 Claude 读用户自己的凭据文件（DSH 凭据库、`~/.mmx/config.json`、openclaw 的配置与 `.env`）以及面板工作目录里的 `kb-secret.env` / `db-secret.env`；它与项目已有的设置**合并**，不替换，也不改 Claude 的任何配置文件。
 - 产物通道（`/dsh-ai-panel/file`、`/dsh-ai-panel/artifacts`、`/dsh-ai-panel/open`）**只读**：不写、不删、不改任何文件，只服务工作目录内的白名单类型，清单还会按上述噪音口径跳过内部工作文件（细则见「能力一览 → 交付产物」）。
-- 对话与草稿存在浏览器 `localStorage`（键 `dsh-ai-panel:<cli>`，最多 24 个会话 × 200 条）。**草稿和「运行中」不落盘**；只有会话内容、当前会话、模型、权限、思考、排队这些真的变了才写一次 —— 打字不会触发写入。
+- 对话与草稿存在浏览器 `localStorage`（键 `dsh-ai-panel:<cli>`，最多 24 个会话 × 200 条）。**草稿和「运行中」不落盘**；只有会话内容、当前会话、模型、权限、思考、排队这些真的变了才写一次 —— 打字不会触发写入。飞书共享线程以服务端 `~/.dsh/ai-panel-threads.json` 为准，浏览器只是缓存与增量同步；飞书凭据存 `~/.dsh/ai-panel-im.json`，App Secret 只在服务端使用、不回显。
+- 升级提示只读：只访问公开的 npm registry 与 GitHub 只读接口、读取本机已装 CLI 版本，不修改任何文件；不上传任何本机信息（请求只带包名/仓库名）。
 
 ## 长对话为什么不卡
 

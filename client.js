@@ -1223,6 +1223,12 @@ function menuIcon(name) {
         sessionId, title, updatedAt: Date.now(), messages: [],
       };
     }
+    let messageSeq = 0;
+    /** 每条消息一个稳定 id：共享线程靠它去重合并（旧消息没有 id，按 legacy 规则兼容）。 */
+    function makeMessageId(prefix = 'm') {
+      messageSeq += 1;
+      return `${prefix}-${Date.now().toString(36)}-${messageSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    }
 
     /**
      * ★ pi 是唯一一个「面板自己发号」的 agent：它的 rpc 事件流不报会话 id
@@ -1282,6 +1288,20 @@ function menuIcon(name) {
       const STORAGE_KEY = `dsh-ai-panel:${cli}`;
       const MAX_THREADS = 24;
       const MAX_MESSAGES = 200;
+      const isSharedThread = (thread) => typeof thread?.key === 'string' && thread.key.startsWith('im:');
+      const hydrateSharedThread = (remote) => ({
+        key: remote.key,
+        sessionId: remote.sessionId ?? null,
+        title: remote.title || '飞书会话',
+        updatedAt: remote.updatedAt || Date.now(),
+        origin: 'feishu',
+        feishu: remote.feishu || null,
+        messages: (Array.isArray(remote.messages) ? remote.messages : []).map((message) => ({
+          ...message,
+          done: message.done !== false,
+          tools: Array.isArray(message.tools) ? message.tools : [],
+        })),
+      });
       const settle = (thread) => ({
         ...thread,
         messages: thread.messages.slice(-MAX_MESSAGES).map((message) => ({ ...message, done: true })),
@@ -1309,6 +1329,8 @@ function menuIcon(name) {
               title: thread.title ?? '',
               updatedAt: thread.updatedAt ?? Date.now(),
               messages: thread.messages,
+              ...(typeof thread.origin === 'string' ? { origin: thread.origin } : {}),
+              ...(thread.feishu && typeof thread.feishu === 'object' ? { feishu: thread.feishu } : {}),
             }));
           if (threads.length === 0) return blank();
           const activeKey = threads.some((thread) => thread.key === saved.activeKey)
@@ -1363,6 +1385,44 @@ function menuIcon(name) {
       // What is in storage right now is what restore() read (or a blank start), so
       // the first keystroke has nothing to write either.
       let written = persisted(state);
+      let uploadTimer = null;
+      let applyingRemote = false;
+      const uploadShared = () => {
+        if (typeof fetch !== 'function') return;
+        const shared = state.threads.filter(isSharedThread);
+        if (!shared.length) return;
+        const threads = shared.map((thread) => ({
+          key: thread.key,
+          sessionId: thread.sessionId || null,
+          title: thread.title || '',
+          updatedAt: thread.updatedAt || Date.now(),
+          feishu: thread.feishu || null,
+          messages: (thread.messages || []).map((message) => ({
+            id: message.id,
+            role: message.role === 'assistant' ? 'assistant' : 'user',
+            text: typeof message.text === 'string' ? message.text : '',
+            origin: message.origin || 'desktop',
+            ts: message.ts || message.startedAt || Date.now(),
+            done: message.done === true,
+            ...(message.error ? { error: String(message.error).slice(0, 2000) } : {}),
+            ...(Array.isArray(message.tools) && message.tools.length ? { tools: message.tools.slice(-24) } : {}),
+            ...(typeof message.thinking === 'string' && message.thinking ? { thinking: message.thinking.slice(-8000) } : {}),
+            ...(Array.isArray(message.artifacts) && message.artifacts.length ? { artifacts: message.artifacts.slice(0, 12) } : {}),
+            ...(message.startedAt ? { startedAt: message.startedAt } : {}),
+            ...(message.endedAt ? { endedAt: message.endedAt } : {}),
+          })),
+        }));
+        fetch('/dsh-ai-panel/shared-threads', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ cli, threads }),
+        }).catch(() => { /* 宿主暂时不在：下次本地改动会再同步 */ });
+      };
+      const scheduleUpload = () => {
+        if (uploadTimer) clearTimeout(uploadTimer);
+        uploadTimer = setTimeout(() => { uploadTimer = null; uploadShared(); }, 500);
+        if (typeof uploadTimer.unref === 'function') uploadTimer.unref();
+      };
       const commit = () => {
         snapshot = derive(state);
         const next = persisted(state);
@@ -1377,8 +1437,10 @@ function menuIcon(name) {
           written = next;
           try {
             window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
-              threads: state.threads.map(({ key, sessionId, title, updatedAt, messages }) => ({
+              threads: state.threads.map(({ key, sessionId, title, updatedAt, messages, origin, feishu }) => ({
                 key, sessionId, title, updatedAt, messages,
+                ...(origin ? { origin } : {}),
+                ...(feishu ? { feishu } : {}),
               })),
               activeKey: state.activeKey,
               model: state.model,
@@ -1390,6 +1452,7 @@ function menuIcon(name) {
             // A full or blocked storage only costs history, never the panel.
           }
         }
+        if (!applyingRemote && state.threads.some(isSharedThread)) scheduleUpload();
         for (const listener of listeners) listener();
       };
       return {
@@ -1435,6 +1498,53 @@ function menuIcon(name) {
           }
           commit();
         },
+        /**
+         * 合并服务端共享线程（飞书写的消息、电脑端另一页写过的消息）。
+         * 服务端消息按 id 去重；电脑端自己已有的 desktop 消息保留更丰富的本地 UI 元数据。
+         * 只改 state、不触发再上传（applyingRemote 防回环）。
+         */
+        syncSharedThreads: (remotes) => {
+          if (!Array.isArray(remotes) || !remotes.length) return false;
+          let next = [...state.threads];
+          let changed = false;
+          for (const remote of remotes) {
+            if (!remote || typeof remote.key !== 'string') continue;
+            const incoming = hydrateSharedThread(remote);
+            const index = next.findIndex((thread) => thread.key === incoming.key);
+            if (index < 0) {
+              next = [incoming, ...next];
+              changed = true;
+              continue;
+            }
+            const local = next[index];
+            const localById = new Map((local.messages || []).filter((message) => message.id).map((message) => [message.id, message]));
+            const ordered = incoming.messages.map((serverMessage) => {
+              const localMessage = localById.get(serverMessage.id);
+              if (localMessage && (localMessage.origin || 'desktop') !== 'feishu') return localMessage;
+              return serverMessage;
+            });
+            const serverIds = new Set(incoming.messages.map((message) => message.id));
+            const localOnly = (local.messages || []).filter((message) => message.id && !serverIds.has(message.id));
+            const messages = [...ordered, ...localOnly];
+            const sessionId = local.sessionId || incoming.sessionId || null;
+            const title = incoming.title || local.title;
+            const updatedAt = Math.max(local.updatedAt || 0, incoming.updatedAt || 0);
+            if (JSON.stringify(messages) !== JSON.stringify(local.messages) || sessionId !== local.sessionId
+              || title !== local.title || local.origin !== 'feishu') {
+              next[index] = {
+                ...local, sessionId, title, updatedAt, origin: 'feishu',
+                feishu: incoming.feishu || local.feishu || null, messages,
+              };
+              changed = true;
+            }
+          }
+          if (changed) {
+            applyingRemote = true;
+            state = { ...state, threads: next };
+            try { commit(); } finally { applyingRemote = false; }
+          }
+          return changed;
+        },
         subscribe: (listener) => {
           listeners.add(listener);
           return () => listeners.delete(listener);
@@ -1451,6 +1561,35 @@ function menuIcon(name) {
   opencode: createConversationStore('opencode'),
   mcode: createConversationStore('mcode'),
 };
+
+    // ── 内置飞书：电脑端与服务端共享线程同步 ─────────────────────────────
+    // 服务端是共享线程的合并点：飞书来的消息与回复由服务端写入；电脑端在本线程里
+    // 新发的消息由 store.commit 自动上传。这里定时把服务端新增的飞书消息拉进本地。
+    const FEISHU_CLIENT_SEATS = ['claude', 'codex', 'pi', 'opencode', 'mcode'];
+    let sharedPollBusy = false;
+    const pollSharedThreads = async () => {
+      if (sharedPollBusy || typeof fetch !== 'function') return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      sharedPollBusy = true;
+      try {
+        await Promise.all(FEISHU_CLIENT_SEATS.map(async (seat) => {
+          try {
+            const response = await fetch(`/dsh-ai-panel/shared-threads?cli=${encodeURIComponent(seat)}`);
+            if (!response.ok) return;
+            const data = await response.json();
+            if (data && data.ok && Array.isArray(data.threads) && data.threads.length) {
+              STORES[seat].syncSharedThreads(data.threads);
+            }
+          } catch { /* 宿主暂时不可达：下一轮再试 */ }
+        }));
+      } finally {
+        sharedPollBusy = false;
+      }
+    };
+    if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof fetch === 'function') {
+      setTimeout(() => { void pollSharedThreads(); }, 600);
+      setInterval(() => { void pollSharedThreads(); }, 2500);
+    }
 
     /**
      * ★ 全局样式（不跟面板走）。
@@ -2675,6 +2814,281 @@ function menuIcon(name) {
       }, busy ? h('span', { className: 'ap-send-square' }) : '↑');
     }
 
+    const FEISHU_UI_SEATS = new Set(['claude', 'codex', 'pi', 'opencode', 'mcode']);
+    const FEISHU_STATE_TEXT = {
+      connected: '已连接', connecting: '正在连接…', reconnecting: '连接中断，正在重连…',
+      error: '连接出错', incomplete: '请填写 App ID 和 App Secret', disabled: '未启用', stopped: '已停止',
+    };
+
+    /**
+     * 每席右上角「飞书」配置抽屉。参考 DSH-IM 的机器人卡片，但只服务派塔台自己的会话：
+     * 飞书入站回复同时写共享线程；电脑端消息不外发飞书。配置走本机 /dsh-ai-panel/im，
+     * App Secret 只提交、不回显。
+     */
+    function FeishuConfigDrawer({ cli, onClose }) {
+      const [seat, setSeat] = React.useState(null);
+      const [form, setForm] = React.useState({ appId: '', appSecret: '', allowed: '', allowGroups: false });
+      const [notice, setNotice] = React.useState('');
+      const [busy, setBusy] = React.useState(false);
+      const load = React.useCallback(async (init) => {
+        try {
+          const response = await fetch('/dsh-ai-panel/im');
+          const data = await response.json();
+          const next = data?.seats?.[cli];
+          if (!next) return;
+          setSeat(next);
+          if (init) {
+            setForm({
+              appId: next.appId || '',
+              appSecret: '',
+              allowed: (next.allowedOpenIds || []).join('\n'),
+              allowGroups: Boolean(next.allowGroups),
+            });
+          }
+        } catch (error) {
+          if (init) setNotice(`读取配置失败：${String((error && error.message) || error)}`);
+        }
+      }, [cli]);
+      React.useEffect(() => {
+        let alive = true;
+        void load(true);
+        const timer = setInterval(() => { if (alive && !document.hidden) void load(false); }, 1800);
+        return () => { alive = false; clearInterval(timer); };
+      }, [load]);
+      const post = async (payload) => {
+        setBusy(true);
+        setNotice('');
+        try {
+          const response = await fetch('/dsh-ai-panel/im', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ cli, ...payload }),
+          });
+          const data = await response.json();
+          if (!data.ok) { setNotice(`操作失败：${data.error || '未知错误'}`); return null; }
+          const next = data?.seats?.[cli];
+          if (next) setSeat(next);
+          return data;
+        } catch (error) {
+          setNotice(`操作失败：${String((error && error.message) || error)}`);
+          return null;
+        } finally {
+          setBusy(false);
+        }
+      };
+      const save = async () => {
+        const data = await post({
+          action: 'save',
+          enabled: true,
+          appId: form.appId.trim(),
+          appSecret: form.appSecret,
+          allowedOpenIds: form.allowed.split(/[\s,;，；]+/).map((item) => item.trim()).filter(Boolean),
+          allowGroups: Boolean(form.allowGroups),
+        });
+        if (data?.ok) {
+          setForm((prev) => ({ ...prev, appSecret: '' }));
+          setNotice('已保存，正在启动飞书长连接…（状态会自动刷新）');
+        }
+      };
+      const disable = async () => {
+        const data = await post({ action: 'disable' });
+        if (data?.ok) setNotice('已停用飞书接入；会话记录与电脑端内容不受影响。');
+      };
+      const clear = async () => {
+        const data = await post({ action: 'clear' });
+        if (data?.ok) {
+          setForm({ appId: '', appSecret: '', allowed: '', allowGroups: false });
+          setNotice('已清空飞书凭据与白名单；已有会话记录仍保留在本地。');
+        }
+      };
+      const provision = seat?.provisioning || null;
+      const provisionState = provision?.state || '';
+      const provisionPurpose = provision?.purpose || 'create';
+      const isTypingRepair = provisionPurpose === 'typing-repair';
+      React.useEffect(() => {
+        if (provisionState !== 'succeeded') return;
+        setForm((prev) => ({
+          ...prev,
+          appId: seat?.appId || prev.appId,
+          appSecret: '',
+          allowed: (seat?.allowedOpenIds || []).join('\n'),
+        }));
+        setNotice(isTypingRepair
+          ? '扫码成功：已为机器人开通输入提示权限，正在重连飞书…'
+          : '扫码成功：飞书应用已创建并保存，正在启动长连接…（状态会自动刷新）');
+      }, [provisionState, provisionPurpose, seat?.appId]);
+      const startQr = async (action = 'qr-start') => {
+        setNotice('');
+        const data = await post({ action });
+        if (data?.ok) setNotice(action === 'qr-repair-typing' ? '正在向飞书申请权限升级二维码…' : '正在向飞书申请授权二维码…');
+      };
+      const cancelQr = async () => {
+        const data = await post({ action: 'qr-cancel' });
+        if (data?.ok) setNotice('已取消扫码。');
+      };
+      const state = seat?.state || 'disabled';
+      const stateText = FEISHU_STATE_TEXT[state] || state;
+      const tone = state === 'connected' ? '#4ade80'
+        : (state === 'error' || state === 'incomplete') ? '#f87171'
+          : (state === 'connecting' || state === 'reconnecting') ? '#fbbf24'
+            : 'var(--dsw-text-muted,#64748b)';
+      const muted = 'var(--dsw-text-muted,#94a3b8)';
+      const secondary = 'var(--dsw-text-secondary,#cbd5e1)';
+      const field = { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 10 };
+      const input = {
+        background: 'var(--dsw-bg-input,rgba(127,127,127,.12))',
+        color: 'var(--dsw-text-primary,#e2e8f0)',
+        border: '1px solid var(--dsw-border,rgba(127,127,127,.3))',
+        borderRadius: 8, padding: '7px 9px', fontSize: 12.5, outline: 'none', boxSizing: 'border-box',
+      };
+      const qrIcon = h('svg', { width: 22, height: 22, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+        h('rect', { x: 3, y: 3, width: 7, height: 7, rx: 1 }),
+        h('rect', { x: 14, y: 3, width: 7, height: 7, rx: 1 }),
+        h('rect', { x: 3, y: 14, width: 7, height: 7, rx: 1 }),
+        h('path', { d: 'M14 14h3v3h-3zM20 14v3M17 20h4M14 20h0' }));
+      // 大号主按钮：整行铺满、54px 高、飞书蓝渐变 + 发光阴影，让「扫码」成为唯一视觉焦点。
+      const qrButton = (labelText, action, badge) => h('button', {
+        type: 'button', disabled: busy, title: labelText,
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, width: '100%', minHeight: 54,
+          padding: '14px 22px', border: 'none', borderRadius: 14,
+          cursor: busy ? 'default' : 'pointer', opacity: busy ? 0.65 : 1,
+          background: 'linear-gradient(135deg,#3370ff 0%,#4f8bff 55%,#22b8f0 100%)',
+          color: '#fff', fontSize: 16, fontWeight: 700, letterSpacing: '.3px',
+          boxShadow: '0 10px 26px rgba(51,112,255,.38), inset 0 1px 0 rgba(255,255,255,.28)',
+          transition: 'transform .15s ease, box-shadow .15s ease',
+        },
+        onClick: () => { void startQr(action); },
+      }, qrIcon, h('span', null, busy ? '正在准备二维码…' : labelText),
+      badge ? h('span', { style: { fontSize: 11.5, fontWeight: 700, padding: '3px 8px', borderRadius: 999, background: 'rgba(255,255,255,.22)' } }, badge) : null);
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 1200, background: 'rgba(2,6,23,.62)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18 },
+        onMouseDown: (event) => { if (event.target === event.currentTarget) onClose?.(); },
+      },
+      h('div', {
+        role: 'dialog', 'aria-label': `${label(cli)} 飞书接入`,
+        style: {
+          width: 'min(600px, 100%)', maxHeight: '90vh', overflow: 'auto',
+          background: 'var(--dsw-bg-surface,#1b2330)', color: 'var(--dsw-text-primary,#e2e8f0)',
+          border: '1px solid rgba(96,165,250,.28)', borderRadius: 20,
+          boxShadow: '0 30px 90px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.03) inset', boxSizing: 'border-box',
+        },
+      },
+      // 顶部渐变头图区：席位图标 + 标题 + 连接状态胶囊
+      h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 12, padding: '20px 22px 18px', background: 'linear-gradient(135deg,rgba(51,112,255,.24),rgba(34,184,240,.09) 58%,transparent)', borderBottom: '1px solid var(--dsw-border,rgba(127,127,127,.2))' } },
+        h('div', { style: { width: 44, height: 44, borderRadius: 13, background: 'linear-gradient(135deg,#3370ff,#22b8f0)', display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 8px 20px rgba(51,112,255,.4)', flex: '0 0 auto' } },
+          h('img', { src: `/dsh-ai-panel/icon?cli=${cli}`, alt: '', width: 26, height: 26, style: { borderRadius: 7 } })),
+        h('div', { style: { flex: 1, minWidth: 0 } },
+          h('div', { style: { fontSize: 10.5, fontWeight: 700, letterSpacing: '1.4px', color: '#60a5fa' } }, 'FEISHU · 飞书接入'),
+          h('div', { style: { fontSize: 19, fontWeight: 700, marginTop: 3, lineHeight: 1.3, letterSpacing: '.2px' } }, `${label(cli)} 连接飞书`),
+          h('div', { style: { marginTop: 7, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 600, color: tone, padding: '3px 10px', borderRadius: 999, background: 'rgba(127,127,127,.14)', border: `1px solid ${tone}` } },
+            h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: tone, display: 'inline-block', boxShadow: state === 'connected' ? '0 0 8px #4ade80' : 'none' } }), stateText)),
+        h('button', { type: 'button', className: 'ap-chip', onClick: onClose, title: '关闭', style: { flex: '0 0 auto' } }, '关闭')),
+      h('div', { style: { padding: '16px 22px 20px' } },
+        // 卖点卡：三句话说清「为什么接飞书」
+        h('div', { style: { padding: '14px 16px', borderRadius: 16, background: 'linear-gradient(135deg,rgba(51,112,255,.16),rgba(34,184,240,.06))', border: '1px solid rgba(96,165,250,.3)' } },
+          h('div', { style: { fontSize: 14.5, fontWeight: 700, letterSpacing: '.2px' } }, '在飞书里，接着和你的 AI 助手对话'),
+          h('div', { style: { marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8 } },
+            ...['消息同步到派塔台', '始终同一会话', '电脑端消息不外发'].map((text) => h('span', { key: text, style: { fontSize: 12, fontWeight: 600, color: '#bfdbfe', padding: '5px 11px', borderRadius: 999, background: 'rgba(51,112,255,.16)', border: '1px solid rgba(96,165,250,.26)' } }, `✓ ${text}`))),
+          h('div', { style: { marginTop: 10, fontSize: 11.5, color: muted, lineHeight: 1.7 } },
+            '飞书发来的消息由这个席位回答，回复发回飞书并在派塔台留档；同一个飞书聊天永远沿用同一条会话与同一个 CLI 会话，不会每轮新开。')),
+        seat?.lastError ? h('div', { style: { marginTop: 10, padding: '9px 12px', borderRadius: 10, background: 'rgba(248,113,113,.08)', border: '1px solid rgba(248,113,113,.28)', color: '#fca5a5', fontSize: 12, whiteSpace: 'pre-wrap', lineHeight: 1.6 } }, `最近错误：${seat.lastError}`) : null,
+        (seat?.configured && seat?.enabled && !seat?.typingPermission && !(provision && isTypingRepair))
+          ? h('div', { style: { marginTop: 12, padding: '13px 15px', borderRadius: 14, background: 'linear-gradient(135deg,rgba(251,191,36,.13),rgba(251,146,60,.05))', border: '1px solid rgba(251,191,36,.36)', fontSize: 12, lineHeight: 1.65, color: secondary } },
+            h('div', { style: { fontWeight: 700, fontSize: 13, color: '#fbbf24' } }, '「敲键盘的小黄人」输入提示尚未开通'),
+            h('div', { style: { marginTop: 3 } }, '当前飞书应用缺少「消息表情回复」权限，飞书收到你的消息时无法亮起输入提示。扫码补开权限即可，不会新建机器人，也不会更换现有会话。'),
+            h('div', { style: { marginTop: 10 } }, qrButton('扫码开通输入提示权限', 'qr-repair-typing', '一键开通')))
+          : null,
+        // 核心：扫码接入区。主按钮 54px 高、整行铺满；二维码放大到 220px。
+        (() => {
+          if (!provision) {
+            return h('div', { style: { marginTop: 16 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 9 } },
+                h('span', { style: { fontSize: 12, fontWeight: 700, color: '#60a5fa', letterSpacing: '.6px' } }, '推荐接入方式'),
+                h('span', { style: { flex: 1, height: 1, background: 'var(--dsw-border,rgba(127,127,127,.22))' } })),
+              qrButton(seat?.configured ? '重新扫码创建机器人' : '用飞书扫码创建机器人', 'qr-start', '推荐'),
+              h('div', { style: { fontSize: 12, color: secondary, marginTop: 9, lineHeight: 1.7, textAlign: 'center' } },
+                '免填 App ID / Secret · 手机飞书确认后自动创建机器人、开通权限并连接'),
+              seat?.configured
+                ? h('div', { style: { fontSize: 11.5, color: muted, marginTop: 5, lineHeight: 1.6, textAlign: 'center' } },
+                  '注意：会新建一个飞书应用并替换当前席位已保存的凭据；现有会话记录不受影响。')
+                : null);
+          }
+          if (provisionState === 'succeeded') {
+            return h('div', { style: { marginTop: 14, padding: '13px 15px', borderRadius: 14, background: 'rgba(74,222,128,.1)', border: '1px solid rgba(74,222,128,.38)', fontSize: 13, fontWeight: 600, color: '#4ade80', lineHeight: 1.65 } },
+              isTypingRepair ? '✓ 权限已开通：现在飞书收到消息会亮起「敲键盘的小黄人」，回复后自动消失。' : '✓ 扫码成功：飞书应用已创建并保存，正在连接机器人…');
+          }
+          if (provisionState === 'cancelled' || provisionState === 'expired' || provisionState === 'denied' || provisionState === 'error') {
+            const reason = provision.error || (provisionState === 'expired' ? '二维码已过期，请重新生成。' : provisionState === 'cancelled' ? '已取消扫码。' : '扫码接入失败，请重试。');
+            return h('div', { style: { marginTop: 14, padding: '14px 15px', borderRadius: 14, background: 'rgba(248,113,113,.07)', border: '1px solid rgba(248,113,113,.28)' } },
+              h('div', { style: { fontSize: 12.5, color: provisionState === 'cancelled' ? secondary : '#fca5a5', lineHeight: 1.65, marginBottom: 11 } }, reason),
+              qrButton('重新生成二维码', isTypingRepair ? 'qr-repair-typing' : 'qr-start'));
+          }
+          return h('div', { style: { marginTop: 14, padding: '16px', borderRadius: 16, background: 'linear-gradient(135deg,rgba(51,112,255,.16),rgba(34,184,240,.07))', border: '1px solid rgba(96,165,250,.4)', boxShadow: '0 12px 30px rgba(51,112,255,.14)' } },
+            h('div', { style: { display: 'flex', gap: 18, alignItems: 'center', flexWrap: 'wrap' } },
+              provision.qrCodeDataUrl
+                ? h('img', { src: provision.qrCodeDataUrl, alt: isTypingRepair ? '飞书扫码开通输入提示权限二维码' : '飞书扫码创建机器人二维码', width: 220, height: 220, style: { width: 220, height: 220, background: '#fff', borderRadius: 14, padding: 8, display: 'block', flex: '0 0 auto', boxSizing: 'border-box', boxShadow: '0 8px 24px rgba(0,0,0,.28)' } })
+                : h('div', { style: { width: 220, height: 220, borderRadius: 14, border: '1px dashed rgba(96,165,250,.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12.5, color: muted, flex: '0 0 auto', textAlign: 'center', padding: 12, boxSizing: 'border-box', background: 'rgba(127,127,127,.06)' } }, '正在生成二维码…'),
+              h('div', { style: { flex: '1 1 200px', minWidth: 180, fontSize: 12.5, lineHeight: 1.75 } },
+                h('div', { style: { fontWeight: 700, fontSize: 15, color: '#60a5fa', lineHeight: 1.45 } },
+                  provisionState === 'saving' ? (isTypingRepair ? '已确认授权，正在更新应用权限…' : '已确认授权，正在保存并连接…')
+                    : provisionState === 'starting' ? (isTypingRepair ? '正在向飞书申请权限升级二维码…' : '正在向飞书申请授权二维码…')
+                      : provisionState === 'qr_ready' ? (isTypingRepair ? '请用飞书 App 扫码，为现有机器人开通输入提示权限' : '请用飞书 App 扫码创建机器人')
+                        : '二维码已就绪，等待在飞书里扫码并确认授权…'),
+                provision.remainingSeconds
+                  ? h('div', { style: { color: muted, marginTop: 3 } }, `二维码有效期约 ${Math.floor(provision.remainingSeconds / 60)} 分 ${provision.remainingSeconds % 60} 秒`)
+                  : null,
+                provision.verificationUrl
+                  ? h('div', { style: { marginTop: 3 } }, h('a', { href: provision.verificationUrl, target: '_blank', rel: 'noopener noreferrer', style: { color: '#38bdf8', fontWeight: 600 } }, '在浏览器打开授权页 →'))
+                  : null,
+                h('div', { style: { color: secondary, marginTop: 6 } },
+                  isTypingRepair
+                    ? '用飞书 App 扫一扫并在手机上确认，为当前机器人补开「消息表情回复」权限；不会新建应用、不会更换机器人。确认后这里会自动重连。'
+                    : '用飞书 App 扫一扫，在手机上确认创建；飞书会自动创建自建应用、开启机器人并预填权限与消息事件，确认后这里自动保存凭据并连接。'),
+                h('div', { style: { marginTop: 10 } }, h('button', { type: 'button', className: 'btn', disabled: busy, onClick: cancelQr }, '取消扫码')))));
+        })(),
+        // 次要入口折叠：不再和扫码按钮抢注意力
+        h('details', { style: { marginTop: 18, paddingTop: 14, borderTop: '1px dashed var(--dsw-border,rgba(127,127,127,.28))' } },
+          h('summary', { style: { cursor: 'pointer', fontSize: 12.5, fontWeight: 600, color: secondary, outline: 'none', userSelect: 'none' } }, '已有飞书应用？手动填写凭据'),
+          h('div', { style: { fontSize: 11.5, color: muted, marginTop: 7, lineHeight: 1.65 } },
+            '适合已在飞书开放平台建好机器人并拿到 App ID / App Secret 的情况。需开启机器人能力、长连接事件订阅 im.message.receive_v1、机器人发消息权限并发布版本。'),
+          h('label', { style: field },
+            h('span', { style: { fontSize: 12, color: secondary } }, 'App ID'),
+            h('input', {
+              style: input, value: form.appId, placeholder: 'cli_xxxxxxxxxxxxxxxx', autoComplete: 'off', spellCheck: false,
+              onChange: (event) => setForm((prev) => ({ ...prev, appId: event.target.value })),
+            })),
+          h('label', { style: field },
+            h('span', { style: { fontSize: 12, color: secondary } }, `App Secret${seat?.hasSecret ? '（已保存；留空表示不变）' : ''}`),
+            h('input', {
+              style: input, type: 'password', value: form.appSecret,
+              placeholder: seat?.hasSecret ? '已保存，不显示；如需更换请粘贴新值' : '飞书应用 App Secret',
+              autoComplete: 'new-password', spellCheck: false,
+              onChange: (event) => setForm((prev) => ({ ...prev, appSecret: event.target.value })),
+            })),
+          h('label', { style: field },
+            h('span', { style: { fontSize: 12, color: secondary } }, '允许的用户 open_id（每行一个，可留空）'),
+            h('textarea', {
+              style: { ...input, minHeight: 58, resize: 'vertical', fontFamily: 'ui-monospace,Consolas,monospace' },
+              value: form.allowed, placeholder: '留空：第一个给这个机器人发消息的人自动成为主人',
+              onChange: (event) => setForm((prev) => ({ ...prev, allowed: event.target.value })),
+            })),
+          h('label', { style: { ...field, flexDirection: 'row', alignItems: 'center', gap: 8, fontSize: 12 } },
+            h('input', { type: 'checkbox', checked: form.allowGroups, onChange: (event) => setForm((prev) => ({ ...prev, allowGroups: event.target.checked })) }),
+            '也接收群聊里 @ 机器人的消息（默认关闭，仅私聊）'),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 } },
+            h('button', { type: 'button', className: 'btn pri', disabled: busy, onClick: save }, busy ? '处理中…' : '保存并连接'))),
+        notice ? h('div', { style: { marginTop: 12, padding: '9px 12px', borderRadius: 10, background: 'rgba(56,189,248,.10)', border: '1px solid rgba(56,189,248,.26)', fontSize: 12, color: secondary, lineHeight: 1.6 } }, notice) : null,
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 14 } },
+          h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { setNotice(''); void load(false); } }, '刷新状态'),
+          h('button', { type: 'button', className: 'btn', disabled: busy || !seat?.configured, onClick: disable }, '停用'),
+          h('button', { type: 'button', className: 'btn danger', disabled: busy || !seat?.configured, onClick: clear }, '清空凭据'),
+          h('span', { style: { marginLeft: 'auto', fontSize: 11.5, color: muted } }, `${seat?.enabled ? '已启用' : '未启用'} · 飞书会话 ${seat?.threadCount ?? 0} 条${seat?.lastEventAt ? ` · 最近消息 ${timeAgo(seat.lastEventAt)}` : ''}`)),
+        h('div', { style: { marginTop: 12, paddingTop: 11, borderTop: '1px dashed var(--dsw-border,rgba(127,127,127,.28))', fontSize: 11.5, color: muted, lineHeight: 1.7 } },
+          '已绑定的飞书会话会出现在本面板「历史」里并带「飞书」徽标；在电脑端点开同一条会话即可接着聊，用的是同一个 CLI 会话。App Secret 只保存在这台电脑上，不会回显。'))
+      ));
+    }
+
     function Panel({ cli }) {
       const store = STORES[cli];
       const state = useStoreFields(store, PANEL_FIELDS);
@@ -2719,6 +3133,10 @@ function menuIcon(name) {
       // missing binary, wrong path, or a workdir that no longer exists.
       const [showHealth, setShowHealth] = React.useState(false);
       const [health, setHealth] = React.useState(null);
+      // 每个接入飞书的席位右上角的配置抽屉（只对五个席位显示，Hermes/OpenClaw 用官方插件）
+      const [showFeishu, setShowFeishu] = React.useState(false);
+      // 七席有没有新版（只读提示；与侧栏行尾的 ↑ 共用同一份轮询结果）
+      const updates = React.useSyncExternalStore(UPDATE_HUB.subscribe, UPDATE_HUB.get, UPDATE_HUB.get);
       // 产物：这次对话交回来的文件 + 工作目录里最近改过的文件，点开就能看
       const [showArts, setShowArts] = React.useState(false);
       // L2：定时任务与「主动汇报」收件箱
@@ -3349,8 +3767,8 @@ function menuIcon(name) {
           title: thread.title || shownText.slice(0, 80),
           messages: [
             ...thread.messages,
-            { role: 'user', text: shownText, tools: [], images: pictures },
-            { role: 'assistant', text: '', tools: [], error: '', done: false, startedAt: Date.now() },
+            { id: makeMessageId('u'), role: 'user', text: shownText, tools: [], images: pictures, origin: 'desktop', ts: Date.now() },
+            { id: makeMessageId('a'), role: 'assistant', text: '', tools: [], error: '', done: false, startedAt: Date.now(), origin: 'desktop', ts: Date.now() },
           ],
         }));
 
@@ -3732,8 +4150,13 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v82'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v84'),
         h('div', { className: 'ap-actions' },
+          FEISHU_UI_SEATS.has(cli) ? h('button', {
+            className: `ap-chip${showFeishu ? ' is-on' : ''}`,
+            onClick: () => setShowFeishu((value) => !value),
+            title: '飞书接入：通过飞书远程和这个席位对话，与电脑端共用同一会话',
+          }, '飞书') : null,
           h('button', {
             className: `ap-chip${showHome ? ' is-on' : ''}`,
             onClick: () => setShowHome((value) => !value),
@@ -3771,6 +4194,7 @@ function menuIcon(name) {
             onClick: () => { store.startThread(); setShowHistory(false); },
           }, '新对话'))),
 
+      showFeishu && FEISHU_UI_SEATS.has(cli) ? h(FeishuConfigDrawer, { cli, onClose: () => setShowFeishu(false) }) : null,
       showHistory ? h('div', { className: 'ap-drawer' },
       h('div', { style: historySection }, '本面板记录'),
       threads.map((thread) => h('div', {
@@ -3784,6 +4208,10 @@ function menuIcon(name) {
       h('span', {
         style: { flex: '1 1 auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
       }, threadTitle(thread)),
+      (thread.origin === 'feishu' || String(thread.key).startsWith('im:')) ? h('span', {
+        title: '这条会话与飞书绑定：飞书发来的消息和回复会同步显示在这里',
+        style: { flex: '0 0 auto', fontSize: '10px', padding: '1px 6px', borderRadius: 999, background: 'rgba(56,189,248,.16)', color: '#38bdf8', border: '1px solid rgba(56,189,248,.35)' },
+      }, '飞书') : null,
       h('span', { style: { color: FAINT, fontSize: '11px', whiteSpace: 'nowrap' } },
         `${thread.messages.length} 条 · ${timeAgo(thread.updatedAt)}`),
       h('span', {
@@ -3903,6 +4331,9 @@ function menuIcon(name) {
               h('span', { className: `ap-health-dot is-${agent.bot?.state === 'working' ? 'work' : agent.bot?.state === 'error' ? 'bad' : agent.state === 'ok' ? 'ok' : agent.state === 'missing' ? 'bad' : 'warn'}` }),
               h('span', { className: 'ap-health-name' }, agent.label),
               h('span', { className: 'ap-health-ver' }, agent.version || (agent.exists ? '已安装' : '未安装')),
+              updateFor(updates, agent.cli)
+                ? h(UpgradeMark, { info: updateFor(updates, agent.cli), size: 13 })
+                : null,
               h('span', { className: 'ap-health-bot' }, (() => {
                 const bot = agent.bot || {};
                 if (bot.state === 'working') return '在干活';
@@ -4039,6 +4470,13 @@ function menuIcon(name) {
           'data-user': message.role === 'user' ? '1' : '0',
         },
         h('div', { className: 'ap-col' },
+        String(activeKey || '').startsWith('im:') ? h('div', {
+          style: {
+            fontSize: '10.5px', marginBottom: 2, lineHeight: 1.4,
+            color: message.origin === 'feishu' ? '#38bdf8' : 'var(--dsw-text-muted,#64748b)',
+          },
+          title: message.origin === 'feishu' ? '这一条来自飞书（回复也发回了飞书，并在电脑端留档）' : '这一条是在电脑端直接发送或由电脑端回合产生的，不会发到飞书',
+        }, message.origin === 'feishu' ? '飞书' : '电脑端') : null,
         h('div', {
           className: `ap-bubble ${message.role === 'user' ? 'is-user' : 'is-assistant'}`,
         },
@@ -4361,6 +4799,119 @@ function menuIcon(name) {
         },
       }
     })()
+
+    /**
+     * 七席升级提示（只读）：/dsh-ai-panel/updates 的结果全页面共用一份。
+     * 只展示「有新版」这一个信号，不自动升级、不执行任何命令；用户自己决定何时升。
+     */
+    const UPDATE_HUB = (() => {
+      const EMPTY = { loading: true, ok: false, agents: {}, updatable: [], checkedAt: null, error: '' }
+      const listeners = new Set()
+      let snapshot = EMPTY
+      let timer = null
+      let inFlight = false
+      const tick = async () => {
+        if (inFlight) return
+        inFlight = true
+        try {
+          const response = await fetch('/dsh-ai-panel/updates')
+          const data = await response.json()
+          const next = {
+            loading: false,
+            ok: Boolean(data.ok),
+            agents: data.agents || {},
+            updatable: data.updatable || [],
+            checkedAt: data.checkedAt || null,
+            error: data.error || '',
+          }
+          if (JSON.stringify(next) !== JSON.stringify(snapshot)) {
+            snapshot = next
+            for (const notify of listeners) notify()
+          }
+        } catch (error) {
+          const next = { ...snapshot, loading: false, error: String((error && error.message) || error) }
+          if (next.error !== snapshot.error || snapshot.loading) {
+            snapshot = next
+            for (const notify of listeners) notify()
+          }
+        } finally {
+          inFlight = false
+        }
+      }
+      return {
+        get: () => snapshot,
+        tick,
+        subscribe: (notify) => {
+          listeners.add(notify)
+          if (!timer) {
+            void tick()
+            timer = setInterval(tick, 5 * 60 * 1000)
+          }
+          return () => {
+            listeners.delete(notify)
+            if (!listeners.size) {
+              clearInterval(timer)
+              timer = null
+            }
+          }
+        },
+      }
+    })()
+
+    function updateFor(updates, cli) {
+      const info = updates && updates.agents && updates.agents[cli]
+      return info && info.available === true ? info : null
+    }
+
+    function updateTitle(info) {
+      const installed = info.installedRaw || info.installed || '未知版本'
+      let latest = info.latest || info.latestVersion || '上游有新提交'
+      if (info.cli === 'hermes' && info.main && info.main.shortSha) {
+        const day = info.main.date ? ` · ${String(info.main.date).slice(0, 10)}` : ''
+        latest += `（上游 main ${info.main.shortSha}${day}）`
+      }
+      return `${info.label || '这个坐席'} 有新版本可升级：已装 ${installed}，最新 ${latest}`
+    }
+
+    /** 小小的向上箭头：绿色圆底，深浅主题都看得见；只有升级提示用它。 */
+    function UpgradeMark({ info, size = 14 }) {
+      return h('span', {
+        className: 'ap-upgrade-mark',
+        title: updateTitle(info),
+        'aria-hidden': 'true',
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          flex: '0 0 auto', width: size + 2, height: size + 2, borderRadius: '50%',
+          color: '#4ade80', background: 'rgba(74,222,128,.18)',
+          boxShadow: 'inset 0 0 0 1px rgba(74,222,128,.5)',
+          lineHeight: 0, pointerEvents: 'none',
+        },
+      }, h('svg', {
+        viewBox: '0 0 16 16', width: size - 3, height: size - 3, 'aria-hidden': 'true',
+        style: { display: 'block' },
+      }, h('path', { d: 'M8 2.2 L13.2 7.4 H10.1 V12.2 H5.9 V7.4 H2.8 Z', fill: 'currentColor' })))
+    }
+
+    /**
+     * 左侧栏每个坐席行尾的升级标志（sidebar.panellist.trailing，同 id）。
+     * 宿主规定槽内是非交互内容：这里只画图标和隐藏说明文字，点它等于点整行（切到该坐席）。
+     */
+    function UpgradeTrailing({ cli, wide }) {
+      const updates = React.useSyncExternalStore(UPDATE_HUB.subscribe, UPDATE_HUB.get, UPDATE_HUB.get)
+      const info = updateFor(updates, cli)
+      if (!info) return null
+      return h('span', {
+        className: 'ap-upgrade-trailing',
+        // 宿主展开行最右侧是 28px 的「取消固定」图钉（绝对定位 right:0）。
+        // 留出 28px 右外边距，把升级箭头挪到图钉左边并留约 7px 间隙；
+        // 折叠窄栏（wide=false）仍由宿主贴在图标右上角，不挪。
+        style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginLeft: wide ? 6 : 0, marginRight: wide ? 28 : 0 },
+      },
+      h(UpgradeMark, { info, size: wide ? 15 : 12 }),
+      h('span', {
+        style: { position: 'absolute', width: 1, height: 1, overflow: 'hidden', clip: 'rect(0 0 0 0)', whiteSpace: 'nowrap' },
+      }, '有新版可升级'))
+    }
 
     /**
      * 找「整行」的盒子：图标格被宿主裁没或换掉时，用离它最近的、有真实尺寸的祖先来锚定浮标。
@@ -4947,19 +5498,26 @@ function menuIcon(name) {
           BUSY_HUD.start()
         }
         const entries = [
-          { id: 'ai-claude', label: 'Claude', icon: ClaudeIcon, panel: ClaudePanel },
-          { id: 'ai-codex', label: 'Codex', icon: CodexIcon, panel: CodexPanel },
-          { id: 'ai-hermes', label: 'Hermes', icon: HermesIcon, panel: HermesPanel },
-          { id: 'ai-pi', label: 'Pi', icon: PiIcon, panel: PiPanel },
-          { id: 'ai-openclaw', label: 'OpenClaw', icon: OpenClawIcon, panel: OpenClawPanel },
-          { id: 'ai-opencode', label: 'OpenCode', icon: OpenCodeIcon, panel: OpenCodePanel },
-          { id: 'ai-mcode', label: 'MiniMax Code', icon: McodeIcon, panel: McodePanel },
+          { id: 'ai-claude', label: 'Claude', icon: ClaudeIcon, panel: ClaudePanel, updateCli: 'claude' },
+          { id: 'ai-codex', label: 'Codex', icon: CodexIcon, panel: CodexPanel, updateCli: 'codex' },
+          { id: 'ai-hermes', label: 'Hermes', icon: HermesIcon, panel: HermesPanel, updateCli: 'hermes' },
+          { id: 'ai-pi', label: 'Pi', icon: PiIcon, panel: PiPanel, updateCli: 'pi' },
+          { id: 'ai-openclaw', label: 'OpenClaw', icon: OpenClawIcon, panel: OpenClawPanel, updateCli: 'openclaw' },
+          { id: 'ai-opencode', label: 'OpenCode', icon: OpenCodeIcon, panel: OpenCodePanel, updateCli: 'opencode' },
+          { id: 'ai-mcode', label: 'MiniMax Code', icon: McodeIcon, panel: McodePanel, updateCli: 'mcode' },
           { id: 'ai-hub', label: '模型枢纽', icon: HubIcon, panel: HubPanel },
         ];
         for (const entry of entries) {
           ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
             name: 'sidebar.panellist', id: entry.id, order: 60, label: entry.label,
           }, entry.icon));
+          if (entry.updateCli) {
+            // 同 id 的行尾内容：有新版时宿主把它排在标题后面（窄栏显示在图标右上角）。
+            const UpgradeTrailingFor = (props) => h(UpgradeTrailing, { ...props, cli: entry.updateCli });
+            ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
+              name: 'sidebar.panellist.trailing', id: entry.id, order: 60,
+            }, UpgradeTrailingFor));
+          }
           // `main` is a KEYED slot: the layout resolves a panel by
           // `entry.options.key`, so the id must be passed as `key` — with
           // `id` alone, layout.selectPanel() throws "not registered" on click.

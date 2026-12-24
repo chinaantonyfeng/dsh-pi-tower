@@ -16,12 +16,15 @@ import { spawn, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import { Readable, Writable } from 'node:stream'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { AGENTS, probe as probeAgents, resolveShim, effectiveCwd } from './discover.js'
 import { registerArtifactRoutes, classifyArtifact, isDeniedName, isDeniedSegment, isNoiseArtifactDir, isNoiseArtifactFile } from './artifacts.js'
+import { createUpdateChecker, probeInstalledVersions } from './updates.js'
+import { createFeishuIm, FEISHU_SEATS } from './feishu-im.js'
 import {
   HUB_CLIS, applyClaude, credentialValue, hubOptions, hubProviderOf, hubProviders, refreshRouterCatalog, syncModelHub, syncRouterModels,
 } from './model-hub.js'
@@ -2426,6 +2429,16 @@ export function apply(ctx, rawConfig = {}) {
   const found = discovery.agents.filter((agent) => agent.source === 'discovered').map((agent) => agent.cli)
   if (found.length) log(`auto-discovered: ${found.join(', ')}`)
 
+  // 七席升级提示（只读）：定期问上游最新版，和本机已装版本比一比；从不自动升级。
+  // 左栏每个坐席行尾的小 ↑、面板「体检」列表里的 ↑ 都来自这里。
+  const updateEntries = discovery.agents.map((item) => ({
+    cli: item.cli,
+    file: item.cli === 'openclaw' ? resolveOpenclawEntry(config) : item.path,
+  }))
+  const updateChecker = createUpdateChecker({
+    getInstalled: () => probeInstalledVersions(updateEntries, { resolveShim, killTree, timeoutMs: 8000 }),
+  })
+
   // What the bundle managed to give the user's DSH: a skill file on disk, a
   // setup tool, and a profile that can persist configuration. /health reports it.
   const setup = { tool: false, editor: Boolean(ctx.get('configEditor')), skill: false }
@@ -2483,10 +2496,8 @@ export function apply(ctx, rawConfig = {}) {
     return () => { /* the daemon is meant to outlive this plugin */ }
   }, 'ai-panel: openclaw gateway')
 
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'exact',
-    path: '/dsh-ai-panel/chat',
-    handler: async (req, res) => {
+  // 同一个执行链同时服务：浏览器 POST（SSE）与飞书入站（无头调用，见下方 feishuIm）。
+  const handleChat = async (req, res) => {
       // Remember the port we are served on: the bot scheduler calls this very
       // endpoint for its own scheduled turns.
       learnPort(req)
@@ -3581,8 +3592,146 @@ export function apply(ctx, rawConfig = {}) {
         }
         release()
       })
-    },
+  }
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/chat',
+    handler: handleChat,
   }), 'ai-panel: chat route')
+
+  /**
+   * 飞书入站与浏览器走同一条 handleChat 执行链：这里把真实请求/响应伪装成一次
+   * POST /dsh-ai-panel/chat，收集它发出来的 SSE 事件，供服务端 IM 桥使用。
+   * 不做任何额外安装，也不经过网络回环（不需要浏览器凭据）。
+   */
+  function parseChatEvents(raw) {
+    const events = []
+    for (const frame of String(raw || '').split(/\r?\n\r?\n/)) {
+      const trimmed = frame.trim()
+      if (!trimmed.startsWith('data:')) continue
+      try { events.push(JSON.parse(trimmed.slice(5).trim())) } catch { /* 非 JSON 注释帧 */ }
+    }
+    return events
+  }
+
+  async function runHeadlessChat(cli, payload = {}) {
+    const request = Readable.from([Buffer.from(JSON.stringify({ ...payload, cli }), 'utf8')])
+    request.method = 'POST'
+    request.url = '/dsh-ai-panel/chat'
+    request.headers = { host: `127.0.0.1:${SELF_PORT || 0}`, 'content-type': 'application/json' }
+    let raw = ''
+    const response = new Writable({
+      write(chunk, _encoding, callback) { raw += chunk.toString('utf8'); callback() },
+    })
+    response.statusCode = 200
+    response.headers = {}
+    response.setHeader = (name, value) => { response.headers[String(name).toLowerCase()] = value; return response }
+    response.getHeader = (name) => response.headers[String(name).toLowerCase()]
+    response.removeHeader = (name) => { delete response.headers[String(name).toLowerCase()] }
+    response.writeHead = (code, headers = {}) => { response.statusCode = code; for (const [key, value] of Object.entries(headers || {})) response.headers[String(key).toLowerCase()] = value; return response }
+    response.flushHeaders = () => {}
+    const settled = new Promise((resolve) => {
+      response.on('finish', resolve)
+      response.on('close', resolve)
+      response.on('error', resolve)
+    })
+    let thrown = null
+    try { await handleChat(request, response) } catch (error) { thrown = error }
+    if (!response.writableEnded) {
+      await Promise.race([settled, new Promise((resolve) => { const timer = setTimeout(resolve, 4 * 60 * 60 * 1000); if (typeof timer.unref === 'function') timer.unref() })])
+    }
+    const events = parseChatEvents(raw)
+    let text = ''
+    let sessionId = null
+    const errors = []
+    const tools = []
+    let usage = null
+    let doneCode = null
+    for (const event of events) {
+      if (event.kind === 'session') sessionId = event.id || null
+      else if (event.kind === 'text' && event.text) text = text ? `${text}\n\n${event.text}` : event.text
+      else if (event.kind === 'tool') tools.push({ name: event.name, detail: event.detail })
+      else if (event.kind === 'error') errors.push(String(event.text || ''))
+      else if (event.kind === 'usage') usage = event.usage || null
+      else if (event.kind === 'done') doneCode = event.code ?? 0
+    }
+    if (thrown) errors.push(String(thrown?.message ?? thrown))
+    return { text, errors, sessionId, tools, usage, doneCode: doneCode ?? (thrown ? 1 : 0), events }
+  }
+
+  // 内置飞书桥：只对飞书入站回合回发飞书；电脑端消息只通过 shared-threads 同步到本机 UI。
+  const feishuIm = createFeishuIm({
+    log: (message) => log(`feishu: ${message}`),
+    runTurn: runHeadlessChat,
+    isBusy: (cli) => {
+      const child = BUSY_CLI.get(cli)
+      return Boolean(child) && child.exitCode === null && !child.killed && processAlive(child.pid)
+    },
+  })
+  ctx.effect(() => {
+    feishuIm.startAll()
+    return () => feishuIm.close()
+  }, 'ai-panel: built-in feishu im')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/im',
+    handler: async (req, res) => {
+      const reply = (payload, code = 200) => {
+        res.statusCode = code
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(payload))
+      }
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        if (req.method === 'GET') { reply(feishuIm.status()); return }
+        if (req.method !== 'POST') { reply({ ok: false, error: 'GET/POST only' }, 405); return }
+        const body = await readBody(req, 256 * 1024)
+        const action = String(body.action || 'save')
+        if (action === 'status') { reply(feishuIm.status()); return }
+        const cli = String(body.cli || '').trim()
+        if (!FEISHU_SEATS.includes(cli)) { reply({ ok: false, error: '这个席位不接入内置飞书' }, 400); return }
+        if (action === 'qr-start') { reply(feishuIm.beginProvisioning(cli)); return }
+        if (action === 'qr-repair-typing') { reply(feishuIm.beginPermissionRepair(cli)); return }
+        if (action === 'qr-cancel') { reply(feishuIm.cancelProvisioning(cli)); return }
+        if (action === 'save') { reply(await feishuIm.saveSeat(cli, body)); return }
+        if (action === 'disable') { reply(await feishuIm.saveSeat(cli, { enabled: false })); return }
+        if (action === 'clear') { reply(await feishuIm.saveSeat(cli, { enabled: false, clearSecret: true, appId: '', allowedOpenIds: [] })); return }
+        reply({ ok: false, error: `unknown action: ${action}` }, 400)
+      } catch (error) {
+        reply({ ok: false, error: String(error?.message ?? error) }, 400)
+      }
+    },
+  }), 'ai-panel: feishu im config')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/shared-threads',
+    handler: async (req, res) => {
+      const reply = (payload, code = 200) => {
+        res.statusCode = code
+        res.setHeader('content-type', 'application/json; charset=utf-8')
+        res.setHeader('cache-control', 'no-store')
+        res.end(JSON.stringify(payload))
+      }
+      try {
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        if (req.method === 'GET') {
+          const cli = String(url.searchParams.get('cli') || '').trim()
+          reply({ ok: true, cli, threads: cli ? feishuIm.listThreads(cli) : [] })
+          return
+        }
+        if (req.method !== 'POST') { reply({ ok: false, error: 'GET/POST only' }, 405); return }
+        const body = await readBody(req, 8 << 20)
+        const cli = String(body.cli || '').trim()
+        if (!FEISHU_SEATS.includes(cli)) { reply({ ok: false, error: '这个席位不接入内置飞书' }, 400); return }
+        reply({ ok: true, threads: feishuIm.syncThreads(cli, body.threads) })
+      } catch (error) {
+        reply({ ok: false, error: String(error?.message ?? error) }, 400)
+      }
+    },
+  }), 'ai-panel: shared threads')
 
   /**
    * POST /dsh-ai-panel/mcp?turn=<id> — this plugin IS claude's permission host.
@@ -3593,7 +3742,17 @@ export function apply(ctx, rawConfig = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/mcp',
+    // Claude CLI is a local MCP client and cannot present DSH's web credential.
+    // This route only speaks the tiny approval protocol; the per-turn UUID is
+    // the capability for tools/call, so loopback-only anonymous access is safe.
+    auth: 'anonymous',
     handler: async (req, res) => {
+      const remote = String(req.socket?.remoteAddress ?? '')
+      const loopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+      if (remote && !loopback) {
+        res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'loopback only' }))
+        return
+      }
       const reply = (id, result) => {
         const body = JSON.stringify({ jsonrpc: '2.0', id, result })
         res.writeHead(200, {
@@ -3786,6 +3945,29 @@ const TERM_GEOM = { value: null, recent: [] }
       }))
     },
   }), 'ai-panel: diag')
+
+  /**
+   * GET /dsh-ai-panel/updates[?refresh=1] — 每个坐席有没有新版本（只读检查，不安装）。
+   * 结果在服务端缓存；?refresh=1 强制立即重查。网络失败只让对应坐席没有最新版号，
+   * 不影响面板其它功能，也不会把旧缓存清掉。
+   */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/updates',
+    handler: async (req, res) => {
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      const force = url.searchParams.get('refresh') === '1'
+      let payload
+      try {
+        payload = await updateChecker.get({ force })
+      } catch (error) {
+        payload = { ok: false, checkedAt: new Date().toISOString(), agents: {}, updatable: [], error: String(error?.message ?? error) }
+      }
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      res.setHeader('cache-control', 'no-store')
+      res.end(JSON.stringify(payload))
+    },
+  }), 'ai-panel: updates')
 
   /**
    * GET /dsh-ai-panel/health[?probe=1] — is each agent actually usable here?
