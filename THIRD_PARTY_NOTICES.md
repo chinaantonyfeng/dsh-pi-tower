@@ -25,7 +25,7 @@ OpenUI 许可全文见 <https://github.com/thesysdev/openui/blob/main/LICENSE>�
 | `node-pty` | 1.1.0 | MIT，Microsoft Corporation |
 | `@xterm/xterm` | 6.0.0 | MIT |
 | `@xterm/addon-fit` | 0.11.0 | MIT |
-| `@larksuiteoapi/node-sdk` | ^1.73.0（当前解析 1.73.0） | MIT，Lark Technologies / 飞书开放平台官方 SDK；用于内置飞书 IM 的长连接、消息发送与扫码创建应用（<https://github.com/larksuite/node-sdk>） |
+| `@larksuiteoapi/node-sdk` | ^1.73.0（当前解析 1.73.0） | MIT，Lark Technologies / 飞书开放平台官方 SDK；用于内置飞书 IM 的长连接、消息/富文本卡片发送与更新、卡片回传回调（`card.action.trigger`）及扫码创建应用（<https://github.com/larksuite/node-sdk>） |
 | `qrcode` | ^1.5.4（当前解析 1.5.4） | MIT，Soldair / node-qrcode contributors；用于把飞书扫码授权链接生成为二维码图片（<https://github.com/soldair/node-qrcode>） |
 
 以上 npm 依赖只在用户本机 `npm i` 时拉取，不随本仓库分发；其各自传递依赖的许可见对应包的 `package.json`。

@@ -24,6 +24,20 @@ const QRCode = requireFromHere('qrcode')
 
 /** 只开放这五个席位；Hermes / OpenClaw 各有自己的官方飞书插件，不纳入。 */
 export const FEISHU_SEATS = Object.freeze(['claude', 'codex', 'pi', 'opencode', 'mcode'])
+/**
+ * 无头回合的权限档位：Claude 现在走**逐次审批 + 飞书审批卡片**（见 runTurn 第三参 hooks），
+ * 不在这个表里、也不传 permission，因此保留默认审批档与 guardrails。其余四席没有接审批卡
+ * 回调，仍按各自的「完全放行」档执行，否则无人值守时会停在只读/等确认。
+ */
+export const FEISHU_UNATTENDED_PERMISSION = Object.freeze({
+  codex: 'full', pi: 'trust', opencode: 'full', mcode: 'full',
+})
+/** Claude 飞书通道的审批方式：ask=每次发审批卡片（默认）；full=全部放行不再询问。 */
+export const FEISHU_CLAUDE_APPROVAL_MODES = Object.freeze(['ask', 'full'])
+export function feishuTurnPermission(cli, seat) {
+  if (cli === 'claude') return seat?.approvalMode === 'full' ? 'bypassPermissions' : ''
+  return FEISHU_UNATTENDED_PERMISSION[cli] || ''
+}
 const SEAT_LABELS = { claude: 'Claude Code', codex: 'Codex', pi: 'Pi', opencode: 'OpenCode', mcode: 'MiniMax Code' }
 /** 扫码新建机器人时预填到飞书授权页的权限：私聊/群 @ 收消息 + 机器人发消息 + 消息表情回应（「敲键盘的小黄人」输入提示）。 */
 const FEISHU_TYPING_SCOPE = 'im:message.reactions:write_only'
@@ -248,6 +262,165 @@ export function splitFeishuText(text, limit = 3200) {
   return chunks
 }
 
+/**
+ * 飞书卡片 markdown 的轻量规范化：把模型常用的 ATX 标题转成加粗行（飞书卡片对 # 标题支持不稳定），
+ * 代码块内原样保留；其余粗体、列表、链接、行内代码、代码块交给飞书卡片 markdown 渲染。
+ */
+export function normalizeFeishuMarkdown(text) {
+  const value = String(text ?? '').replace(/\r\n?/g, '\n').trim()
+  if (!value) return ''
+  const lines = value.split('\n')
+  let fence = null
+  const out = []
+  for (const line of lines) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)
+    if (marker) {
+      if (!fence) fence = marker[1]
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null
+      out.push(line)
+      continue
+    }
+    if (fence) { out.push(line); continue }
+    const heading = line.match(/^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/)
+    if (heading) {
+      out.push(`**${heading[1].replace(/\*\*/g, '')}**`)
+      continue
+    }
+    if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push('────────'); continue }
+    out.push(line)
+  }
+  return out.join('\n')
+}
+
+/** 飞书互动卡片（富文本 Markdown）。 */
+export function buildFeishuMarkdownCard(markdown) {
+  return {
+    config: { wide_screen_mode: true },
+    elements: [{ tag: 'markdown', content: normalizeFeishuMarkdown(markdown) }],
+  }
+}
+
+/**
+ * 按飞书卡片体积限制切分 Markdown：切口仍落在段落/换行处；若切在代码块内部，
+ * 本段末尾自动补围栏闭合、下一段开头重新打开，避免代码块被截断后整段变乱。
+ */
+export function splitFeishuMarkdown(text, limit = 2600) {
+  const value = String(text ?? '').replace(/\r\n?/g, '\n').trim()
+  if (!value) return []
+  const raw = splitFeishuText(value, limit)
+  const out = []
+  let reopen = null
+  for (const chunk of raw) {
+    let piece = reopen ? `${reopen}\n${chunk}` : chunk
+    let fence = null
+    for (const line of piece.split('\n')) {
+      const marker = line.match(/^\s*(`{3,}|~{3,})/)
+      if (!marker) continue
+      if (!fence) fence = marker[1]
+      else if (marker[1][0] === fence[0] && marker[1].length >= fence.length) fence = null
+    }
+    if (fence) {
+      piece += `\n${fence}`
+      reopen = fence
+    } else {
+      reopen = null
+    }
+    out.push(piece)
+  }
+  return out
+}
+
+/**
+ * 飞书交互卡片：Claude 的工具审批。三个按钮都要真的回传：
+ *   allow      只放行这一次；deny 拒绝；allow_all 放行当前 Claude 原生会话后续审批。
+ * 按钮 value 带一次性 token（不是内部审批 id）；只有白名单用户且卡片消息/聊天匹配才生效。
+ * status≠pending 时生成已处理状态的静态卡片（用 message.patch 原地替换按钮，防重复点击）。
+ */
+export function buildFeishuApprovalCard(info = {}) {
+  const status = String(info.status || 'pending')
+  const tool = String(info.tool || '工具').replace(/[\r\n`]/g, ' ').slice(0, 80)
+  const detail = String(info.detail || '（无详情）').replace(/[`\r\n]+/g, ' ').slice(0, 600)
+  const token = typeof info.token === 'string' ? info.token : ''
+  const headline = status === 'pending'
+    ? `🔐 Claude 请求审批 · ${tool}`
+    : {
+      allow: '✅ 已允许一次',
+      allow_all: '✅ 已全部允许',
+      deny: '🚫 已拒绝',
+      timeout: '⌛ 审批已超时',
+      auto: '✅ 已自动放行（全部允许）',
+    }[status] || '审批已结束'
+  const verdict = {
+    allow: '已允许这次操作，Claude 会继续执行。',
+    allow_all: '已允许这次操作，并放行**本会话后续审批**；新开 Claude 会话或重启派塔台后恢复逐次确认。',
+    deny: '已拒绝这次操作，Claude 不会执行它。',
+    timeout: '等待超时，已按拒绝处理。',
+    auto: '本会话之前已点过「全部允许」，这次操作自动放行。',
+  }[status] || '这个审批已经结束。'
+  const elements = [{
+    tag: 'markdown',
+    content: `**工具：** ${tool}\n**操作：** ${detail}${info.sessionId ? `\n**会话：** \`${String(info.sessionId).slice(0, 18)}…\`` : ''}`,
+  }]
+  if (status === 'pending') {
+    const args = String(info.args || '').trim()
+    if (args && args !== '{}') {
+      elements.push({
+        tag: 'markdown',
+        content: `**参数**\n\`\`\`\n${args.replace(/```/g, '` ` `').slice(0, 900)}\n\`\`\``,
+      })
+    }
+    elements.push({
+      tag: 'markdown',
+      content: '请点选下方按钮。**全部允许**会放行本会话后续审批，重启或新会话恢复逐次确认。2 分钟未选择按拒绝处理。',
+    })
+    if (token) {
+      const button = (label, decision, type) => ({
+        tag: 'button',
+        text: { tag: 'plain_text', content: label },
+        type,
+        value: { kind: 'pitower_approval', token, decision },
+      })
+      elements.push({
+        tag: 'action',
+        actions: [
+          button('允许一次', 'allow', 'primary'),
+          button('拒绝', 'deny', 'danger'),
+          button('全部允许', 'allow_all', 'default'),
+        ],
+      })
+    }
+  } else {
+    elements.push({ tag: 'markdown', content: verdict })
+  }
+  return {
+    config: { wide_screen_mode: true, update_multi: true },
+    header: {
+      template: status === 'pending' ? 'orange' : (status === 'deny' || status === 'timeout' ? 'red' : 'green'),
+      title: { tag: 'plain_text', content: headline },
+    },
+    elements,
+  }
+}
+
+/** 从飞书 card.action.trigger 回调提取并校验我们卡片上的按钮参数。 */
+export function parseFeishuCardAction(raw) {
+  const event = raw && typeof raw === 'object' && raw.event && typeof raw.event === 'object' ? raw.event : raw
+  if (!event || typeof event !== 'object') return null
+  const action = event.action && typeof event.action === 'object' ? event.action : {}
+  let value = action.value
+  if (typeof value === 'string') { try { value = JSON.parse(value) } catch { return null } }
+  if (!value || typeof value !== 'object' || value.kind !== 'pitower_approval') return null
+  const token = typeof value.token === 'string' ? value.token.trim() : ''
+  const decision = String(value.decision || '')
+  if (!token || !['allow', 'deny', 'allow_all'].includes(decision)) return null
+  const context = event.context && typeof event.context === 'object' ? event.context : {}
+  const operator = event.operator && typeof event.operator === 'object' ? event.operator : {}
+  const operatorOpenId = String(operator.open_id || operator.openId || operator.user_id?.open_id || '').trim()
+  const chatId = String(context.open_chat_id || event.open_chat_id || '').trim()
+  const messageId = String(context.open_message_id || event.open_message_id || '').trim()
+  return { token, decision, operatorOpenId, chatId, messageId }
+}
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
@@ -266,12 +439,16 @@ export function createFeishuIm(options = {}) {
     if (!config.seats[cli]) config.seats[cli] = { enabled: false, appId: '', appSecret: '', allowedOpenIds: [], allowGroups: false }
     const seat = config.seats[cli]
     if (!Array.isArray(seat.allowedOpenIds)) seat.allowedOpenIds = []
+    if (cli === 'claude' && !FEISHU_CLAUDE_APPROVAL_MODES.includes(seat.approvalMode)) seat.approvalMode = 'ask'
   }
   const saveConfig = () => writeJsonAtomic(configPath, config)
   const active = new Map() // cli -> runtime
   const seatQueues = new Map()
   const seenMessages = new Map()
   const registrations = new Map() // cli -> 当前/最近一次扫码创建的尝试
+  const pendingApprovals = new Map() // 按钮 token -> 待决审批
+  const pendingByApproval = new Map() // 内部审批 id -> 同一条待决审批
+  const seenCardClicks = new Map() // 点击回调去重（飞书会重投）
   let closed = false
 
   function registrationSnapshot(cli) {
@@ -380,7 +557,11 @@ export function createFeishuIm(options = {}) {
       source: 'pi-tower-typing-repair',
       domain: 'accounts.feishu.cn',
       appId: existing.appId,
-      addons: { preset: false, scopes: { tenant: [FEISHU_TYPING_SCOPE] } },
+      addons: {
+        preset: false,
+        scopes: { tenant: [FEISHU_TYPING_SCOPE] },
+        callbacks: { items: ['card.action.trigger'] },
+      },
       ...shared,
     } : {
       source: 'pi-tower',
@@ -393,6 +574,7 @@ export function createFeishuIm(options = {}) {
         preset: false,
         scopes: { tenant: [...FEISHU_QR_SCOPES] },
         events: { items: { tenant: ['im.message.receive_v1'] } },
+        callbacks: { items: ['card.action.trigger'] },
       },
       ...shared,
     }
@@ -461,6 +643,7 @@ export function createFeishuIm(options = {}) {
       configured, appId: cfg.appId || '', hasSecret: Boolean(cfg.appSecret),
       enabled: Boolean(cfg.enabled && configured), wantEnabled: Boolean(cfg.enabled),
       allowedOpenIds: [...cfg.allowedOpenIds], allowGroups: Boolean(cfg.allowGroups),
+      approvalMode: cli === 'claude' ? (cfg.approvalMode === 'full' ? 'full' : 'ask') : 'full',
       typingPermission: cfg.typingPermission === true,
       typingError: runtime?.typingError || '',
       connected: runtime?.state === 'connected',
@@ -483,6 +666,9 @@ export function createFeishuIm(options = {}) {
     active.delete(cli)
     runtime.closed = true
     try { runtime.ws?.close({ force: true }) } catch { /* already closed */ }
+    for (const pending of [...pendingApprovals.values()]) {
+      if (pending.runtime === runtime) settlePendingApproval(pending, 'deny', 'deny')
+    }
   }
 
   function startRuntime(cli) {
@@ -515,6 +701,15 @@ export function createFeishuIm(options = {}) {
             log(`${cli} 飞书消息处理异常：${runtime.lastError}`)
           }
         },
+        // 交互卡片按钮（允许一次 / 拒绝 / 全部允许）：长连接回包即 toast；
+        // 真正放行由 pending.resolve → runHeadlessChat hooks → 审批 MCP 返回完成。
+        'card.action.trigger': async (data) => {
+          runtime.lastEventAt = Date.now()
+          try { return await handleCardAction(cli, data, runtime) } catch (error) {
+            log(`${cli} 飞书审批按钮处理异常：${errorText(error)}`)
+            return { toast: { type: 'error', content: '审批操作处理失败，请到电脑端处理' } }
+          }
+        },
       })
       const started = ws.start({ eventDispatcher: dispatcher })
       if (started && typeof started.catch === 'function') {
@@ -542,6 +737,7 @@ export function createFeishuIm(options = {}) {
     if (patch.clearSecret === true) {
       if (cfg.appSecret) { cfg.appSecret = ''; restart = true }
       cfg.allowedOpenIds = []
+      if (cli === 'claude') cfg.approvalMode = 'ask'
     } else if (typeof patch.appSecret === 'string' && patch.appSecret.trim()) {
       const next = patch.appSecret.trim()
       if (next !== cfg.appSecret) { cfg.appSecret = next; restart = true }
@@ -550,6 +746,7 @@ export function createFeishuIm(options = {}) {
       cfg.allowedOpenIds = [...new Set(patch.allowedOpenIds.map((id) => String(id).trim()).filter(Boolean))]
     }
     if (typeof patch.allowGroups === 'boolean') cfg.allowGroups = patch.allowGroups
+    if (cli === 'claude' && FEISHU_CLAUDE_APPROVAL_MODES.includes(patch.approvalMode)) cfg.approvalMode = patch.approvalMode
     saveConfig()
     if (restart) {
       if (cfg.enabled && cfg.appId && cfg.appSecret) startRuntime(cli)
@@ -570,21 +767,194 @@ export function createFeishuIm(options = {}) {
     return false
   }
 
-  async function sendFeishuText(runtime, chatId, text) {
+  async function sendFeishuText(runtime, chatId, text, sendOptions = {}) {
+    const rich = sendOptions.rich === true
+    const chunks = rich ? splitFeishuMarkdown(text) : splitFeishuText(text)
     if (typeof options.sendText === 'function') {
-      for (const chunk of splitFeishuText(text)) await options.sendText(runtime, { chatId, text: chunk })
+      for (const chunk of chunks) {
+        await options.sendText(runtime, { chatId, text: chunk, ...(rich ? { rich: true, format: 'markdown' } : {}) })
+      }
       return
     }
     const client = runtime?.client
     if (!client) throw new Error('飞书机器人尚未初始化')
     const api = client.im?.v1?.message || client.im?.message
     if (!api || typeof api.create !== 'function') throw new Error('飞书 SDK 缺少 message.create 接口')
-    for (const chunk of splitFeishuText(text)) {
-      await api.create({
-        params: { receive_id_type: 'chat_id' },
-        data: { receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: chunk }) },
-      })
+    for (const chunk of chunks) {
+      if (!rich) {
+        await api.create({
+          params: { receive_id_type: 'chat_id' },
+          data: { receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: chunk }) },
+        })
+        continue
+      }
+      try {
+        const response = await api.create({
+          params: { receive_id_type: 'chat_id' },
+          data: { receive_id: chatId, msg_type: 'interactive', content: JSON.stringify(buildFeishuMarkdownCard(chunk)) },
+        })
+        if (response?.code !== undefined && response.code !== 0) {
+          throw Object.assign(new Error(response.msg || '飞书卡片发送失败'), { response: { data: response } })
+        }
+      } catch (error) {
+        // 富文本卡片失败不丢回复：自动降级为纯文本再发一次。
+        log(`${runtime?.cli || ''} 飞书富文本卡片发送失败，已降级为纯文本：${errorText(error)}`)
+        await api.create({
+          params: { receive_id_type: 'chat_id' },
+          data: { receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text: chunk }) },
+        })
+      }
     }
+  }
+
+  function approvalCardApi(runtime) {
+    const client = runtime?.client
+    return client?.im?.v1?.message || client?.im?.message || null
+  }
+
+  async function createApprovalCardMessage(runtime, chatId, card) {
+    if (typeof options.sendApprovalCard === 'function') return await options.sendApprovalCard(runtime, { chatId, card })
+    const api = approvalCardApi(runtime)
+    if (!api || typeof api.create !== 'function') throw new Error('飞书机器人尚未初始化，无法发送审批卡')
+    const response = await api.create({
+      params: { receive_id_type: 'chat_id' },
+      data: { receive_id: chatId, msg_type: 'interactive', content: JSON.stringify(card) },
+    })
+    if (response?.code !== undefined && response.code !== 0) {
+      throw Object.assign(new Error(response.msg || '飞书审批卡片发送失败'), { response: { data: response } })
+    }
+    return String(response?.data?.message_id || '')
+  }
+
+  async function patchApprovalCardMessage(pending, status) {
+    if (!pending.cardMessageId || pending.runtime?.closed) return
+    const card = buildFeishuApprovalCard({
+      token: pending.token, tool: pending.tool, detail: pending.detail, args: pending.args,
+      sessionId: pending.sessionId, status,
+    })
+    if (typeof options.patchApprovalCard === 'function') {
+      await options.patchApprovalCard(pending.runtime, { chatId: pending.chatId, messageId: pending.cardMessageId, card, status, token: pending.token })
+      return
+    }
+    const api = approvalCardApi(pending.runtime)
+    if (!api || typeof api.patch !== 'function') throw new Error('飞书 SDK 缺少 message.patch 接口')
+    const response = await api.patch({ path: { message_id: pending.cardMessageId }, data: { content: JSON.stringify(card) } })
+    if (response?.code !== undefined && response.code !== 0) {
+      throw Object.assign(new Error(response.msg || '飞书审批卡片更新失败'), { response: { data: response } })
+    }
+  }
+
+  function updateApprovalCard(pending, status) {
+    void patchApprovalCardMessage(pending, status).catch((error) => {
+      log(`${pending.cli} 飞书审批卡片状态更新失败（不影响审批结果）：${errorText(error)}`)
+    })
+  }
+
+  function forgetPendingApproval(pending) {
+    pendingApprovals.delete(pending.token)
+    if (pending.approvalId && pendingByApproval.get(pending.approvalId) === pending) pendingByApproval.delete(pending.approvalId)
+  }
+
+  /** 只结算一次：删映射 → resolve 给 runHeadlessChat 的 hooks → 原地把卡片改成已处理。 */
+  function settlePendingApproval(pending, answer, status = answer) {
+    if (!pending || pending.settled) return false
+    pending.settled = true
+    pending.answer = answer
+    pending.status = status
+    forgetPendingApproval(pending)
+    try { pending.resolve(answer) } catch { /* Http 响应端已走也无妨 */ }
+    updateApprovalCard(pending, status)
+    return true
+  }
+
+  /**
+   * 收到审批事件时调用：发一张飞书交互卡片并返回 Promise，用户按钮回调后 resolve
+   * 'allow' | 'deny' | 'allow_all'。卡片发送失败立即按拒绝，不能留给 Claude 干等。
+   */
+  function requestFeishuApproval(runtime, chatId, event, meta = {}) {
+    return new Promise((resolve) => {
+      const token = randomUUID()
+      const pending = {
+        token, approvalId: String(event?.id || ''), cli: runtime?.cli || configSeatCli(runtime), chatId,
+        tool: String(event?.tool || '工具'), detail: String(event?.detail || ''), args: String(event?.args || ''),
+        sessionId: meta.sessionId ? String(meta.sessionId) : null,
+        runtime, cardMessageId: '', settled: false, resolve, createdAt: Date.now(),
+      }
+      pendingApprovals.set(token, pending)
+      if (pending.approvalId) pendingByApproval.set(pending.approvalId, pending)
+      const card = buildFeishuApprovalCard(pending)
+      Promise.resolve()
+        .then(() => createApprovalCardMessage(runtime, chatId, card))
+        .then((messageId) => {
+          pending.cardMessageId = String(messageId || '')
+          if (pending.settled) updateApprovalCard(pending, pending.status)
+        })
+        .catch((error) => {
+          log(`${pending.cli} 飞书审批卡片发送失败：${errorText(error)}`)
+          if (pending.settled) return
+          if (settlePendingApproval(pending, 'deny', 'deny')) {
+            void sendFeishuText(runtime, chatId, `⚠ 审批卡片没能发出，这次操作已按拒绝处理：${errorText(error)}`, { rich: false }).catch(() => {})
+          }
+        })
+    })
+  }
+
+  // 类目兜底：runtime 通常带 cli；若测试传了最小 runtime 也不至于把错误抛进回调。
+  function configSeatCli(runtime) {
+    return Object.keys(config.seats).find((key) => active.get(key) === runtime) || ''
+  }
+
+  function finishFeishuApproval(event, meta = {}) {
+    const pending = pendingByApproval.get(String(event?.id || ''))
+    if (!pending || pending.settled) return
+    if (event.allow) settlePendingApproval(pending, 'allow', event.auto ? 'auto' : 'allow')
+    else settlePendingApproval(pending, 'deny', event.timedOut ? 'timeout' : 'deny')
+  }
+
+  /**
+   * 飞书卡片按钮回调（card.action.trigger，长连接回包）。只认我们发出的 token，
+   * 并同时核对：白名单操作者、同一个聊天、同一张卡片消息；防别人点/串卡/重点。
+   */
+  async function handleCardAction(cli, raw, runtime) {
+    const toast = (type, content) => ({ toast: { type, content } })
+    const item = parseFeishuCardAction(raw)
+    if (!item) return toast('error', '无法识别的审批操作')
+    const cfg = config.seats[cli]
+    const allowed = Array.isArray(cfg?.allowedOpenIds) ? cfg.allowedOpenIds : []
+    if (!item.operatorOpenId || !allowed.includes(item.operatorOpenId)) {
+      log(`${cli} 忽略非白名单用户的审批点击`)
+      return toast('error', '只有这个机器人的白名单用户才能操作审批')
+    }
+    const clickId = String(raw?.header?.event_id || raw?.event_id || '')
+    if (clickId) {
+      const now = Date.now()
+      const previous = seenCardClicks.get(clickId)
+      if (previous && now - previous < 10 * 60 * 1000) return toast('info', '这个操作已经处理过了')
+      seenCardClicks.set(clickId, now)
+      if (seenCardClicks.size > 800) {
+        for (const [key, at] of seenCardClicks) { if (now - at > 10 * 60 * 1000) seenCardClicks.delete(key); if (seenCardClicks.size <= 500) break }
+      }
+    }
+    const pending = pendingApprovals.get(item.token)
+    if (!pending) return toast('warning', '这个审批已经结束或过期了')
+    if (pending.cli !== cli || pending.chatId !== item.chatId || !pending.cardMessageId || pending.cardMessageId !== item.messageId) {
+      log(`${cli} 拒绝审批卡片归属不匹配的点击`)
+      return toast('error', '审批卡片或聊天不匹配，已忽略这次点击')
+    }
+    if (pending.settled) return toast('info', '这个审批已经处理过了')
+    if (item.decision === 'allow') {
+      settlePendingApproval(pending, 'allow', 'allow')
+      return toast('success', '已允许这一次操作')
+    }
+    if (item.decision === 'deny') {
+      settlePendingApproval(pending, 'deny', 'deny')
+      return toast('info', '已拒绝这一次操作')
+    }
+    if (item.decision === 'allow_all') {
+      settlePendingApproval(pending, 'allow_all', 'allow_all')
+      return toast('success', '已全部允许：本会话后续审批自动放行')
+    }
+    return toast('error', '不支持的审批操作')
   }
 
   function reactionApi(runtime) {
@@ -682,11 +1052,29 @@ export function createFeishuIm(options = {}) {
     const threadBefore = store.get(threadKey)
     if (!threadBefore) return
     let result = { text: '', errors: [], sessionId: null, tools: [], usage: null, doneCode: null }
+    const chatId = threadBefore.feishu?.chatId || store.get(threadKey)?.feishu?.chatId
+    // 本轮实时会话 id：Claude 的 init/session 事件先到，随后审批事件才能把卡片
+    // 标到正确的原生会话上。真正「全部允许」的免审批集合在 index.js 按 turnId
+    // + sessionId 维护；这里只负责把审批事件送到飞书并等按钮结果。
+    const live = { sessionId: null }
+    const approvalHooks = {
+      onSession: (event, meta = {}) => { if (meta.sessionId || event?.id) live.sessionId = String(meta.sessionId || event.id) },
+      onApproval: (event, meta = {}) => {
+        if (meta.sessionId) live.sessionId = String(meta.sessionId)
+        if (!runtime?.client && typeof options.sendApprovalCard !== 'function') return 'deny'
+        return requestFeishuApproval(runtime, chatId, event, { sessionId: live.sessionId })
+      },
+      onApprovalEnd: (event, meta = {}) => {
+        if (meta.sessionId) live.sessionId = String(meta.sessionId)
+        finishFeishuApproval(event, meta)
+      },
+    }
     try {
       for (let attempt = 0; attempt < 4; attempt += 1) {
         await waitForIdle(cli)
         const thread = store.get(threadKey) || threadBefore
         let sessionId = thread.sessionId || undefined
+        live.sessionId = sessionId || null
         if (!sessionId && cli === 'pi') sessionId = randomUUID()
         const own = thread.messages.find((message) => message.id === promptMessageId)
         const ownSeq = own ? Number(own.seq) || 0 : Number.MAX_SAFE_INTEGER
@@ -697,7 +1085,8 @@ export function createFeishuIm(options = {}) {
           .slice(-40)
           .map((message) => ({ role: message.role, text: message.text }))
         try {
-          result = await options.runTurn(cli, { prompt, sessionId, history })
+          const permission = feishuTurnPermission(cli, config.seats[cli])
+          result = await options.runTurn(cli, { prompt, sessionId, history, ...(permission ? { permission } : {}) }, approvalHooks)
         } catch (error) {
           result = { text: '', errors: [errorText(error)], sessionId: null, tools: [], usage: null, doneCode: null }
         }
@@ -719,7 +1108,7 @@ export function createFeishuIm(options = {}) {
     if (!outbound) outbound = error ? `⚠ 处理失败：${error}` : '（智能体没有返回文字内容）'
     else if (error) outbound += `\n\n⚠ ${error}`
     try {
-      await sendFeishuText(active.get(cli) || runtime, threadBefore.feishu?.chatId || store.get(threadKey)?.feishu?.chatId, outbound)
+      await sendFeishuText(active.get(cli) || runtime, threadBefore.feishu?.chatId || store.get(threadKey)?.feishu?.chatId, outbound, { rich: true })
     } catch (error) {
       const message = errorText(error)
       log(`${cli} 飞书回复发送失败：${message}`)
@@ -807,5 +1196,7 @@ export function createFeishuIm(options = {}) {
     // 供自动化测试/诊断，不暴露到 HTTP
     _rawConfig: () => config,
     _runtime: (cli) => active.get(cli),
+    _handleCardAction: (cli, raw, runtime) => handleCardAction(cli, raw, runtime),
+    _pendingApprovalCount: () => pendingApprovals.size,
   }
 }

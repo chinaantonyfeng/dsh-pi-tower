@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { Readable, Writable } from 'node:stream'
+import { StringDecoder } from 'node:string_decoder'
 import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
@@ -1023,14 +1024,40 @@ function botStat(cli) {
  */
 const APPROVAL_TURNS = new Map()
 const APPROVAL_CALLS = new Map()
+/**
+ * 「全部允许」只放行当前这条 Claude 原生会话：sessionId -> 在本进程内免审批。
+ * 不落盘、不写任何 CLI 配置；新会话是新的 id，DSH/插件重启 Set 也会清空。
+ */
+const AUTO_ALLOW_CLAUDE_SESSIONS = new Set()
 /** Nobody watching / user away: deny rather than leave the CLI hanging forever. */
 const APPROVAL_TIMEOUT_MS = 120000
 
-function resolveApproval(id, allow) {
+function markApprovalAllowAll(turnId) {
+  const turn = APPROVAL_TURNS.get(turnId)
+  if (!turn) return
+  turn.allowAll = true
+  if (turn.sessionId) AUTO_ALLOW_CLAUDE_SESSIONS.add(turn.sessionId)
+  // 同一轮可能并行挂着多个待审批调用：全部允许要连它们一起放行，不能只点开一个。
+  for (const [otherId, other] of APPROVAL_CALLS) {
+    if (other.turnId !== turnId) continue
+    APPROVAL_CALLS.delete(otherId)
+    clearTimeout(other.timer)
+    other.autoApproved = true
+    other.resolve(true)
+  }
+}
+
+/**
+ * 回答一个挂起的审批。decision: true / 'allow' 仅本次，'allow_all' 本会话后续
+ * 自动允许，其余一律按拒绝。返回是否找到一个仍在等待的审批。
+ */
+function resolveApproval(id, decision) {
   const call = APPROVAL_CALLS.get(id)
   if (!call) return false
+  const allow = decision === true || decision === 'allow' || decision === 'allow_all'
   APPROVAL_CALLS.delete(id)
   clearTimeout(call.timer)
+  if (decision === 'allow_all') markApprovalAllowAll(call.turnId)
   call.resolve(allow)
   return true
 }
@@ -2482,6 +2509,8 @@ export function apply(ctx, rawConfig = {}) {
   ctx.effect(() => () => {
     if (LIVE_CHILDREN.size) log(`unload: killing ${LIVE_CHILDREN.size} in-flight CLI process(es)`)
     killAllChildren()
+    AUTO_ALLOW_CLAUDE_SESSIONS.clear()
+    APPROVAL_TURNS.clear()
   }, 'ai-panel: in-flight CLI processes')
 
   // OpenClaw is meant to stand by: one daemon owns the state database and every
@@ -2629,8 +2658,13 @@ export function apply(ctx, rawConfig = {}) {
       // id the tool call can be routed back to, and a teardown that never
       // leaves a tool call hanging if the browser goes away.
       const turnId = randomUUID()
+      const requestedPermission = typeof body.permission === 'string' ? body.permission.trim() : ''
       APPROVAL_TURNS.set(turnId, { cli, send })
-      const approval = cli === 'claude' ? approvalMcpSetup(turnId, req) : null
+      // ★ bypassPermissions（电脑端手动选「全部放行」）时不能再带
+      // --permission-prompt-tool：Claude 2.1.358 在完全放行档下不挂这个 MCP
+      // 工具，会直接报 "MCP tool mcp__dshpanel__approval_prompt not found" 并以
+      // exit 1 结束（2026-12-26 实测）。其它档位仍走审批 MCP。
+      const approval = cli === 'claude' && requestedPermission !== 'bypassPermissions' ? approvalMcpSetup(turnId, req) : null
       const releaseTurn = () => {
         APPROVAL_TURNS.delete(turnId)
         for (const [id, call] of APPROVAL_CALLS) {
@@ -2645,6 +2679,8 @@ export function apply(ctx, rawConfig = {}) {
       }
       res.on('close', releaseTurn)
       const requestedSession = typeof body.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : undefined
+      const approvalTurn = APPROVAL_TURNS.get(turnId)
+      if (approvalTurn && requestedSession) approvalTurn.sessionId = requestedSession
       // OpenClaw has a default shared session that every plain run lands in; once
       // that conversation has history the model starts doing work (tools, images)
       // instead of answering, and a "hi" takes minutes. A fresh session id per
@@ -2742,7 +2778,7 @@ export function apply(ctx, rawConfig = {}) {
       // reaches the panel's approval card (see approvalMcpSetup): it asks, the
       // human clicks, the parked tool call resumes. The deny list still wins
       // outright — those paths are never offered to the human at all.
-      const permission = typeof body.permission === 'string' ? body.permission.trim() : ''
+      const permission = requestedPermission
       // Guardrails instead of approvals: the user grants full permission and does
       // not want to be asked, so what keeps the secrets safe is a deny list that
       // Claude honours even under --permission-mode bypassPermissions (verified:
@@ -2917,6 +2953,13 @@ export function apply(ctx, rawConfig = {}) {
             // as a value so the CLI turns it into "read stdin".
             : ['--no-daemon', 'exec', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', '-']
       const env = { ...process.env }
+      if (cli === 'claude' && approval) {
+        // Claude Code 的 MCP 工具调用默认约 60 秒超时，而审批提示走的正是这个
+        // MCP 调用：把额度提到 135 秒，与上面 120 秒的审批等待对齐，远端的飞书
+        // 审批卡才有时间被人点到（2026-12-26 加的飞书审批）。
+        env.MCP_TOOL_TIMEOUT = '135000'
+        env.MCP_TIMEOUT = '135000'
+      }
       // codex reads its config from CODEX_HOME. The old launcher was a shim exe
       // that set it internally; now that the real binary is spawned directly, the
       // panel must pass it or codex falls back to ~/.codex and calls OpenAI
@@ -3135,6 +3178,14 @@ export function apply(ctx, rawConfig = {}) {
         const value = String(id ?? '').trim()
         if (!value || value === lastSession) return
         lastSession = value
+        // 审批跟进：原生 sessionId 是「全部允许」的作用域。第一轮开始时它由
+        // CLI 在 init/session 事件里给出，记到本轮审批簿上；若此前已经点了
+        // 全部允许，这里同时把这条会话加入内存免审批集合。
+        const currentApprovalTurn = APPROVAL_TURNS.get(turnId)
+        if (currentApprovalTurn) {
+          currentApprovalTurn.sessionId = value
+          if (currentApprovalTurn.allowAll) AUTO_ALLOW_CLAUDE_SESSIONS.add(value)
+        }
         if (cli === 'mcode') rememberMcodeSession(value, cwd)
         // 记住 codex 这条会话开在哪条通道上（换通道时不能 resume）。
         if (cli === 'codex') CODEX_SESSION_PROVIDER.set(value, hubProviderOf(config, model)?.key ?? '')
@@ -3614,14 +3665,62 @@ export function apply(ctx, rawConfig = {}) {
     return events
   }
 
-  async function runHeadlessChat(cli, payload = {}) {
+  async function runHeadlessChat(cli, payload = {}, hooks = {}) {
     const request = Readable.from([Buffer.from(JSON.stringify({ ...payload, cli }), 'utf8')])
     request.method = 'POST'
     request.url = '/dsh-ai-panel/chat'
     request.headers = { host: `127.0.0.1:${SELF_PORT || 0}`, 'content-type': 'application/json' }
     let raw = ''
+    let frameBuffer = ''
+    let liveSessionId = null
+    const decoder = new StringDecoder('utf8')
+    // 边收边解析：审批事件必须在本轮还在等待时送达飞书；不能等整轮结束才看 raw。
+    // hooks.onApproval 返回的 Promise → 'allow' | 'allow_all' | 其它拒绝。
+    const dispatchEvent = (event) => {
+      if (!event || typeof event !== 'object') return
+      if (event.kind === 'session' && event.id) {
+        liveSessionId = String(event.id)
+        if (typeof hooks.onSession === 'function') {
+          try { hooks.onSession(event, { sessionId: liveSessionId }) } catch { /* hook 失败不影响会话 */ }
+        }
+        return
+      }
+      if (event.kind === 'approval' && typeof hooks.onApproval === 'function') {
+        let answer
+        try { answer = Promise.resolve(hooks.onApproval(event, { sessionId: liveSessionId })) } catch { answer = Promise.resolve('deny') }
+        answer.then((decision) => {
+          resolveApproval(event.id, decision === 'allow_all' ? 'allow_all' : ((decision === 'allow' || decision === true) ? 'allow' : false))
+        }, () => { resolveApproval(event.id, false) })
+        return
+      }
+      if (event.kind === 'approval-end' && typeof hooks.onApprovalEnd === 'function') {
+        try { hooks.onApprovalEnd(event, { sessionId: liveSessionId }) } catch { /* 卡片更新失败不影响审批结果 */ }
+      }
+    }
+    const readFrame = (frame) => {
+      for (const line of String(frame || '').split('\n')) {
+        const trimmed = line.trim()
+        if (!trimmed.startsWith('data:')) continue
+        try { dispatchEvent(JSON.parse(trimmed.slice(5).trim())) } catch { /* 非 JSON 注释帧 */ }
+      }
+    }
+    const consume = (text) => {
+      frameBuffer = `${frameBuffer}${text}`.replace(/\r\n/g, '\n')
+      let cut = frameBuffer.indexOf('\n\n')
+      while (cut >= 0) {
+        const frame = frameBuffer.slice(0, cut)
+        frameBuffer = frameBuffer.slice(cut + 2)
+        readFrame(frame)
+        cut = frameBuffer.indexOf('\n\n')
+      }
+    }
     const response = new Writable({
-      write(chunk, _encoding, callback) { raw += chunk.toString('utf8'); callback() },
+      write(chunk, _encoding, callback) {
+        const text = decoder.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8'))
+        raw += text
+        consume(text)
+        callback()
+      },
     })
     response.statusCode = 200
     response.headers = {}
@@ -3640,6 +3739,9 @@ export function apply(ctx, rawConfig = {}) {
     if (!response.writableEnded) {
       await Promise.race([settled, new Promise((resolve) => { const timer = setTimeout(resolve, 4 * 60 * 60 * 1000); if (typeof timer.unref === 'function') timer.unref() })])
     }
+    const tail = decoder.end()
+    if (tail) { raw += tail; consume(tail) }
+    if (frameBuffer.trim()) { const last = frameBuffer; frameBuffer = ''; readFrame(last) }
     const events = parseChatEvents(raw)
     let text = ''
     let sessionId = null
@@ -3813,6 +3915,17 @@ export function apply(ctx, rawConfig = {}) {
             })
             return
           }
+          // 「全部允许」只对当时那条 Claude 原生会话生效：以后的审批直接放行，
+          // 不再发卡。allowAll 覆盖第一轮 session id 还没报到的窗口；进程重启后
+          // AUTO_ALLOW_CLAUDE_SESSIONS 为空，新会话也是新 id，均恢复逐次确认。
+          const autoAllowed = turn.allowAll === true
+            || (Boolean(turn.sessionId) && AUTO_ALLOW_CLAUDE_SESSIONS.has(turn.sessionId))
+          if (autoAllowed) {
+            reply(message.id, {
+              content: [{ type: 'text', text: JSON.stringify({ behavior: 'allow', updatedInput: input }) }],
+            })
+            return
+          }
           const id = randomUUID()
           let argsJson = ''
           try { argsJson = JSON.stringify(input).slice(0, 4000) } catch { argsJson = '' }
@@ -3824,24 +3937,35 @@ export function apply(ctx, rawConfig = {}) {
             args: argsJson,
           })
           let timedOut = false
+          let autoApproved = false
           // If this HTTP exchange dies while we are parked, claude would wait
           // for a reply that can never come: say no immediately instead.
           res.on('close', () => {
             if (!res.writableEnded) resolveApproval(id, false)
           })
           const allow = await new Promise((resolve) => {
+            const entry = {
+              autoApproved: false,
+              turnId,
+              tool: String(args.tool_name ?? 'tool'),
+              resolve(value) {
+                autoApproved = entry.autoApproved === true
+                resolve(value)
+              },
+            }
             const timer = setTimeout(() => {
-              APPROVAL_CALLS.delete(id)
+              if (APPROVAL_CALLS.get(id) === entry) APPROVAL_CALLS.delete(id)
               timedOut = true
               resolve(false)
             }, APPROVAL_TIMEOUT_MS)
-            APPROVAL_CALLS.set(id, { resolve, timer, turnId, tool: String(args.tool_name ?? 'tool') })
+            entry.timer = timer
+            APPROVAL_CALLS.set(id, entry)
           })
-          turn.send({ kind: 'approval-end', id, allow, timedOut })
+          turn.send({ kind: 'approval-end', id, allow, timedOut, auto: autoApproved })
           if (timedOut) {
             turn.send({
               kind: 'notice',
-              text: `审批 2 分钟没人点，已按「拒绝」处理（${describeApproval(args.tool_name, input)}）。想不再被问，把权限档位切到「完全放行」。`,
+              text: `审批 2 分钟没人点，已按「拒绝」处理（${describeApproval(args.tool_name, input)}）。想不再被问，点「全部允许」可放行本会话后续审批。`,
             })
           }
           reply(message.id, {
@@ -3912,7 +4036,11 @@ const TERM_GEOM = { value: null, recent: [] }
       let body
       try { body = await readBody(req) } catch (error) { reply({ ok: false, error: error.message }, 400); return }
       const id = String(body.id ?? '')
-      const ok = resolveApproval(id, Boolean(body.allow))
+      const choice = body.decision !== undefined ? body.decision : body.allow
+      const decision = typeof choice === 'boolean' ? choice
+        : choice === 'allow_all' ? 'allow_all'
+          : choice === 'allow' ? 'allow' : false
+      const ok = resolveApproval(id, decision)
       reply({ ok, id })
     },
   }), 'ai-panel: approval decision')

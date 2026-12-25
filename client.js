@@ -830,14 +830,19 @@ window.__ModuleLoader__.load({
 
     /**
      * A real permission gate: the CLI is not guessing, it is waiting. Pending
-     * cards carry the two buttons; answered ones collapse to one line of verdict.
+     * cards carry 允许一次 / 拒绝 / 全部允许（仅本 Claude 会话后续审批）；
+     * answered ones collapse to one line of verdict.
      */
     function ApprovalCard({ item, onDecide }) {
       const decided = item.decided;
       if (decided) {
-        const verdict = decided === 'allow' ? '已允许' : decided === 'timeout' ? '超时未回应（按拒绝）' : '已拒绝';
+        const allowish = decided === 'allow' || decided === 'allow_all' || decided === 'auto';
+        const verdict = decided === 'allow' ? '已允许一次'
+          : decided === 'allow_all' ? '已全部允许（本会话后续免审批）'
+            : decided === 'auto' ? '已随「全部允许」自动放行'
+              : decided === 'timeout' ? '超时未回应（按拒绝）' : '已拒绝';
         return h('div', { className: `ap-approval is-${decided}` },
-          h('span', { className: 'ap-approval-mark' }, decided === 'allow' ? '✓' : '✕'),
+          h('span', { className: 'ap-approval-mark' }, allowish ? '✓' : '✕'),
           h('span', { className: 'ap-approval-detail' }, item.detail),
           h('span', { className: 'ap-approval-state' }, verdict));
       }
@@ -853,11 +858,15 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'ap-approval-actions' },
           h('button', {
-            type: 'button', className: 'ap-approval-btn is-allow', onClick: () => onDecide(item.id, true),
-          }, '允许'),
+            type: 'button', className: 'ap-approval-btn is-allow', onClick: () => onDecide(item.id, 'allow'),
+          }, '允许一次'),
           h('button', {
-            type: 'button', className: 'ap-approval-btn is-deny', onClick: () => onDecide(item.id, false),
-          }, '拒绝')));
+            type: 'button', className: 'ap-approval-btn is-deny', onClick: () => onDecide(item.id, 'deny'),
+          }, '拒绝'),
+          h('button', {
+            type: 'button', className: 'ap-approval-btn is-allow-all', title: '本会话后续审批自动允许；新开会话或重启后恢复逐次确认',
+            onClick: () => onDecide(item.id, 'allow_all'),
+          }, '全部允许')));
     }
 
     /**
@@ -1862,7 +1871,7 @@ function menuIcon(name) {
 .ap-approval.is-pending{border-color:var(--ap-tint-line,rgba(127,127,127,.5))}
 .ap-approval-head{display:flex;align-items:center;gap:6px}
 .ap-approval-mark{flex:0 0 auto;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;opacity:.9}
-.ap-approval.is-allow .ap-approval-mark{color:#4ade80}
+ .ap-approval.is-allow .ap-approval-mark,.ap-approval.is-allow_all .ap-approval-mark,.ap-approval.is-auto .ap-approval-mark{color:#4ade80}
 .ap-approval.is-deny .ap-approval-mark,.ap-approval.is-timeout .ap-approval-mark{color:#f87171}
 .ap-approval-title{font-size:12px;font-weight:600;color:var(--dsw-text-primary,#e2e8f0)}
 .ap-approval-detail{flex:1 1 100%;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;color:var(--dsw-text-secondary,#94a3b8);word-break:break-all}
@@ -1873,7 +1882,8 @@ function menuIcon(name) {
 .ap-approval-actions{display:flex;gap:8px;margin-left:auto}
 .ap-approval-btn{font:inherit;font-size:11.5px;padding:3px 14px;border-radius:7px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.4));background:rgba(127,127,127,.12);color:var(--dsw-text-primary,#e2e8f0)}
 .ap-approval-btn.is-allow:hover{background:rgba(74,222,128,.18);border-color:rgba(74,222,128,.5)}
-.ap-approval-btn.is-deny:hover{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.5)}
+ .ap-approval-btn.is-deny:hover{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.5)}
+ .ap-approval-btn.is-allow-all:hover{background:rgba(251,191,36,.16);border-color:rgba(251,191,36,.5)}
 /* Working indicator: in the panel header (next to the agent's name) and in the
    sidebar row's icon slot, which is the only part of that row a plugin owns. */
 .ap-work-spin{flex:0 0 auto;width:11px;height:11px;border-radius:50%;border:1.6px solid rgba(127,127,127,.35);border-top-color:var(--dsw-text-primary,#e2e8f0);animation:ap-spin .85s linear infinite}
@@ -1940,7 +1950,11 @@ function menuIcon(name) {
 .ap-model:focus{outline:none;border-color:var(--ap-tint)}
 .ap-model,.ap-perm,.ap-think{color-scheme:dark}
 .ap-model option,.ap-perm option,.ap-think option{background:#151b23;color:#e2e8f0}
-.ap-model option:checked,.ap-perm option:checked,.ap-think option:checked{background:#1e3a5f;color:#ffffff}
+ .ap-model option:checked,.ap-perm option:checked,.ap-think option:checked{background:#1e3a5f;color:#ffffff}
+ /* ★ 新建原生 select 必读：仅给容器/输入框设 color 不够。必须同时给 select 设 background/color/color-scheme:dark，并给每个 option 显式背景与文字色，否则展开菜单在深色界面下字会隐形（2026-12-26 用户纠正）。 */
+ .ap-approval-mode{color-scheme:dark}
+ .ap-approval-mode option{background-color:#151b23;color:#e2e8f0}
+ .ap-approval-mode option:checked{background-color:#1e3a5f;color:#ffffff}
 .ap-think{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:150px}
 .ap-row2{display:flex;gap:8px;align-items:flex-end}
 .ap-textarea{flex:1 1 auto;resize:none;padding:9px 11px;border-radius:9px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-bg-surface,rgba(127,127,127,.06));color:inherit;font:inherit;font-size:13px;line-height:1.55;box-sizing:border-box;transition:border-color .15s}
@@ -2827,7 +2841,7 @@ function menuIcon(name) {
      */
     function FeishuConfigDrawer({ cli, onClose }) {
       const [seat, setSeat] = React.useState(null);
-      const [form, setForm] = React.useState({ appId: '', appSecret: '', allowed: '', allowGroups: false });
+      const [form, setForm] = React.useState({ appId: '', appSecret: '', allowed: '', allowGroups: false, approvalMode: 'ask' });
       const [notice, setNotice] = React.useState('');
       const [busy, setBusy] = React.useState(false);
       const load = React.useCallback(async (init) => {
@@ -2843,6 +2857,7 @@ function menuIcon(name) {
               appSecret: '',
               allowed: (next.allowedOpenIds || []).join('\n'),
               allowGroups: Boolean(next.allowGroups),
+              approvalMode: next.approvalMode === 'full' ? 'full' : 'ask',
             });
           }
         } catch (error) {
@@ -2884,6 +2899,7 @@ function menuIcon(name) {
           appSecret: form.appSecret,
           allowedOpenIds: form.allowed.split(/[\s,;，；]+/).map((item) => item.trim()).filter(Boolean),
           allowGroups: Boolean(form.allowGroups),
+          ...(cli === 'claude' ? { approvalMode: form.approvalMode === 'full' ? 'full' : 'ask' } : {}),
         });
         if (data?.ok) {
           setForm((prev) => ({ ...prev, appSecret: '' }));
@@ -2894,10 +2910,20 @@ function menuIcon(name) {
         const data = await post({ action: 'disable' });
         if (data?.ok) setNotice('已停用飞书接入；会话记录与电脑端内容不受影响。');
       };
+      const saveApprovalMode = async () => {
+        const mode = form.approvalMode === 'full' ? 'full' : 'ask';
+        const data = await post({ action: 'save', approvalMode: mode });
+        if (data?.ok) {
+          setNotice(mode === 'full'
+            ? '已保存：之后飞书发来的 Claude 消息将全部放行，不再询问。'
+            : '已保存：之后飞书发来的 Claude 消息将逐次审批并发送审批卡片。');
+          await load(false);
+        }
+      };
       const clear = async () => {
         const data = await post({ action: 'clear' });
         if (data?.ok) {
-          setForm({ appId: '', appSecret: '', allowed: '', allowGroups: false });
+          setForm({ appId: '', appSecret: '', allowed: '', allowGroups: false, approvalMode: 'ask' });
           setNotice('已清空飞书凭据与白名单；已有会话记录仍保留在本地。');
         }
       };
@@ -2993,6 +3019,34 @@ function menuIcon(name) {
           h('div', { style: { marginTop: 10, fontSize: 11.5, color: muted, lineHeight: 1.7 } },
             '飞书发来的消息由这个席位回答，回复发回飞书并在派塔台留档；同一个飞书聊天永远沿用同一条会话与同一个 CLI 会话，不会每轮新开。')),
         seat?.lastError ? h('div', { style: { marginTop: 10, padding: '9px 12px', borderRadius: 10, background: 'rgba(248,113,113,.08)', border: '1px solid rgba(248,113,113,.28)', color: '#fca5a5', fontSize: 12, whiteSpace: 'pre-wrap', lineHeight: 1.6 } }, `最近错误：${seat.lastError}`) : null,
+        cli === 'claude'
+          ? h('div', { style: { marginTop: 12, padding: '12px 14px', borderRadius: 14, background: 'rgba(51,112,255,.08)', border: '1px solid rgba(96,165,250,.28)' } },
+            h('div', { style: { fontWeight: 700, fontSize: 13, color: '#93c5fd' } }, 'Claude 审批方式'),
+            h('div', { style: { fontSize: 11.5, color: muted, marginTop: 3, lineHeight: 1.65 } },
+              '决定飞书发来的 Claude 消息遇到需要授权的工具时怎么处理。默认「每次审批」，设置后保存即生效，只影响之后的飞书回合。'),
+            h('div', { style: { display: 'flex', gap: 8, marginTop: 9, alignItems: 'center', flexWrap: 'wrap' } },
+              h('select', {
+                className: 'ap-approval-mode',
+                style: {
+                  ...input, flex: '1 1 240px', minWidth: 0, cursor: 'pointer',
+                  background: '#151b23', backgroundColor: '#151b23', color: '#e2e8f0', colorScheme: 'dark',
+                },
+                value: form.approvalMode,
+                onChange: (event) => setForm((prev) => ({ ...prev, approvalMode: event.target.value === 'full' ? 'full' : 'ask' })),
+                title: 'Claude 飞书审批方式',
+              },
+              h('option', { value: 'ask', style: { background: '#151b23', backgroundColor: '#151b23', color: '#e2e8f0' } }, '每次审批（发送审批卡片，可点全部允许）'),
+              h('option', { value: 'full', style: { background: '#151b23', backgroundColor: '#151b23', color: '#e2e8f0' } }, '全部放行（不再询问，慎用）')),
+              h('button', {
+                type: 'button', className: 'btn', disabled: busy || !seat?.configured,
+                title: seat?.configured ? '保存后立即对后续飞书回合生效' : '请先完成飞书连接',
+                onClick: () => { void saveApprovalMode(); },
+              }, form.approvalMode === (seat?.approvalMode === 'full' ? 'full' : 'ask') ? '审批方式已保存' : '保存审批方式')),
+            h('div', { style: { fontSize: 11.5, color: '#fbbf24', marginTop: 6, lineHeight: 1.65 } },
+              form.approvalMode === 'full'
+                ? '全部放行：飞书发来的 Claude 消息执行工具时不再询问。只对白名单用户生效，Claude 的敏感文件/发布命令拒绝清单仍保留；新开会话也不会再问。'
+                : '每次审批：需要授权时会发带「允许一次 / 拒绝 / 全部允许」的卡片；全部允许只放行当前这条 Claude 会话，新会话或重启后恢复逐次确认。'))
+          : null,
         (seat?.configured && seat?.enabled && !seat?.typingPermission && !(provision && isTypingRepair))
           ? h('div', { style: { marginTop: 12, padding: '13px 15px', borderRadius: 14, background: 'linear-gradient(135deg,rgba(251,191,36,.13),rgba(251,146,60,.05))', border: '1px solid rgba(251,191,36,.36)', fontSize: 12, lineHeight: 1.65, color: secondary } },
             h('div', { style: { fontWeight: 700, fontSize: 13, color: '#fbbf24' } }, '「敲键盘的小黄人」输入提示尚未开通'),
@@ -3078,14 +3132,20 @@ function menuIcon(name) {
             '也接收群聊里 @ 机器人的消息（默认关闭，仅私聊）'),
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 } },
             h('button', { type: 'button', className: 'btn pri', disabled: busy, onClick: save }, busy ? '处理中…' : '保存并连接'))),
-        notice ? h('div', { style: { marginTop: 12, padding: '9px 12px', borderRadius: 10, background: 'rgba(56,189,248,.10)', border: '1px solid rgba(56,189,248,.26)', fontSize: 12, color: secondary, lineHeight: 1.6 } }, notice) : null,
+        h('div', { style: { marginTop: 12, padding: '9px 12px', borderRadius: 10, background: 'rgba(56,189,248,.10)', border: '1px solid rgba(56,189,248,.26)', fontSize: 12, color: secondary, lineHeight: 1.6 } },
+          notice || '提示：Claude 的飞书审批卡片需要应用开通「卡片回传交互」回调。若发消息后收不到审批按钮，请点下方「扫码补开审批按钮权限」并确认一次。'),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 14 } },
           h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { setNotice(''); void load(false); } }, '刷新状态'),
+          seat?.configured
+            ? h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { void startQr('qr-repair-typing'); }, title: '为现有飞书应用补开输入提示和审批卡片按钮回调' }, '扫码补开审批按钮权限')
+            : null,
           h('button', { type: 'button', className: 'btn', disabled: busy || !seat?.configured, onClick: disable }, '停用'),
           h('button', { type: 'button', className: 'btn danger', disabled: busy || !seat?.configured, onClick: clear }, '清空凭据'),
           h('span', { style: { marginLeft: 'auto', fontSize: 11.5, color: muted } }, `${seat?.enabled ? '已启用' : '未启用'} · 飞书会话 ${seat?.threadCount ?? 0} 条${seat?.lastEventAt ? ` · 最近消息 ${timeAgo(seat.lastEventAt)}` : ''}`)),
         h('div', { style: { marginTop: 12, paddingTop: 11, borderTop: '1px dashed var(--dsw-border,rgba(127,127,127,.28))', fontSize: 11.5, color: muted, lineHeight: 1.7 } },
-          '已绑定的飞书会话会出现在本面板「历史」里并带「飞书」徽标；在电脑端点开同一条会话即可接着聊，用的是同一个 CLI 会话。App Secret 只保存在这台电脑上，不会回显。'))
+          '已绑定的飞书会话会出现在本面板「历史」里并带「飞书」徽标；在电脑端点开同一条会话即可接着聊，用的是同一个 CLI 会话。App Secret 只保存在这台电脑上，不会回显。'),
+        h('div', { style: { marginTop: 6, fontSize: 11.5, color: '#fbbf24', lineHeight: 1.7 } },
+          '权限说明：Claude 的「每次审批」模式下，遇到需要审批的工具会发「允许一次 / 拒绝 / 全部允许」审批卡片给白名单用户；「全部允许」只放行当前 Claude 会话后续审批，新会话或重启派塔台后恢复逐次确认。可在上方「Claude 审批方式」切到「全部放行」不再询问。其余四席仍按各自的放行档执行。电脑端所选权限档位不受影响。'))
       ));
     }
 
@@ -3554,17 +3614,19 @@ function menuIcon(name) {
       };
 
       /** Answer the CLI's permission question: it is parked until this lands. */
-      const decideApproval = (id, allow) => {
+      const decideApproval = (id, choice) => {
+        const decision = choice === true ? 'allow' : choice === false ? 'deny'
+          : (choice === 'allow_all' || choice === 'allow' || choice === 'deny' ? choice : 'deny');
         patchLast((message) => ({
           ...message,
           approvals: (message.approvals || []).map((item) => (item.id === id
-            ? { ...item, decided: allow ? 'allow' : 'deny' }
+            ? { ...item, decided: decision }
             : item)),
         }));
         fetch('/dsh-ai-panel/approve', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id, allow }),
+          body: JSON.stringify({ id, decision }),
         }).catch(() => {});
       };
 
@@ -3840,9 +3902,13 @@ function menuIcon(name) {
               }));
               else if (event.kind === 'approval-end') patchLast((message) => ({
                 ...message,
-                approvals: (message.approvals || []).map((item) => (item.id === event.id
-                  ? { ...item, decided: event.allow ? 'allow' : (event.timedOut ? 'timeout' : 'deny') }
-                  : item)),
+                approvals: (message.approvals || []).map((item) => {
+                  if (item.id !== event.id) return item;
+                  if (event.auto) return { ...item, decided: 'auto' };
+                  // 本地点击已经显示更精确的结果（尤其「全部允许」），不要被服务器回执改回普通允许。
+                  if (item.decided === 'allow' || item.decided === 'allow_all' || item.decided === 'deny') return item;
+                  return { ...item, decided: event.allow ? 'allow' : (event.timedOut ? 'timeout' : 'deny') };
+                }),
               }));
               else if (event.kind === 'error') patchLast((message) => ({ ...message, error: noteWriterConflict(event.text) }));
               else if (event.kind === 'result') patchLast((message) => ({
@@ -4150,7 +4216,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v84'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v85'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,
