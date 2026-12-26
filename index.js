@@ -46,7 +46,11 @@ try { nodePty = requireFromPanel('node-pty') } catch { /* not installed */ }
 const PTY_SESSIONS = new Map()
 
 export const name = 'ai-panel'
-export const inject = ['webServer']
+// `connection` is the Host's authenticated transport (DSH >= 0.3.0-rc.5). Keep
+// it as a hard dependency: browser/capability routes are admitted by the Host,
+// and even the deliberate anonymous MCP callback must pass Connection's
+// Host/Origin fence before reaching our own loopback + per-turn UUID checks.
+export const inject = ['webServer', 'connection']
 
 const DEFAULTS = {
   /**
@@ -2455,6 +2459,7 @@ export function apply(ctx, rawConfig = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/hub',
+    auth: 'required',
     handler: async (req, res) => {
       const reply = (payload, code = 200) => {
         res.statusCode = code
@@ -3698,6 +3703,7 @@ export function apply(ctx, rawConfig = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/chat',
+    auth: 'required',
     handler: handleChat,
   }), 'ai-panel: chat route')
 
@@ -3829,6 +3835,7 @@ export function apply(ctx, rawConfig = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/im',
+    auth: 'required',
     handler: async (req, res) => {
       const reply = (payload, code = 200) => {
         res.statusCode = code
@@ -3861,6 +3868,7 @@ export function apply(ctx, rawConfig = {}) {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/shared-threads',
+    auth: 'required',
     handler: async (req, res) => {
       const reply = (payload, code = 200) => {
         res.statusCode = code
@@ -3897,12 +3905,14 @@ export function apply(ctx, rawConfig = {}) {
     path: '/dsh-ai-panel/mcp',
     // Claude CLI is a local MCP client and cannot present DSH's web credential.
     // This route only speaks the tiny approval protocol; the per-turn UUID is
-    // the capability for tools/call, so loopback-only anonymous access is safe.
+    // the capability for tools/call. DSH >= 0.3.0 still applies Connection's
+    // Host/Origin fence to this anonymous route; the handler additionally
+    // requires a loopback peer. Never relax this to a non-loopback listener.
     auth: 'anonymous',
     handler: async (req, res) => {
       const remote = String(req.socket?.remoteAddress ?? '')
       const loopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
-      if (remote && !loopback) {
+      if (!loopback) {
         res.writeHead(403, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'loopback only' }))
         return
       }
@@ -4055,6 +4065,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/term-geom',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json')
       if (req.method === 'POST') {
@@ -4077,6 +4088,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/approve',
+    auth: 'required',
     handler: async (req, res) => {
       const reply = (payload, code = 200) => {
         res.statusCode = code
@@ -4104,6 +4116,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/diag',
+    auth: 'required',
     handler: (req, res) => {
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify({
@@ -4133,6 +4146,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/updates',
+    auth: 'required',
     handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const force = url.searchParams.get('refresh') === '1'
@@ -4157,6 +4171,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/health',
+    auth: 'required',
     handler: async (req, res) => {
       learnPort(req)
       const url = new URL(req.url ?? '/', 'http://localhost')
@@ -4249,6 +4264,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/bots',
+    auth: 'required',
     handler: async (req, res) => {
       learnPort(req)
       const reply = (payload) => {
@@ -4355,6 +4371,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/persona',
+    auth: 'required',
     handler: async (req, res) => {
       learnPort(req)
       const reply = (payload) => {
@@ -4390,6 +4407,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/history',
+    auth: 'required',
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const cli = url.searchParams.get('cli') ?? 'claude'
@@ -4414,6 +4432,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/icon',
+    auth: 'required',
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = String(url.searchParams.get('cli') ?? '')
@@ -4436,6 +4455,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/models',
+    auth: 'required',
     handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = url.searchParams.get('cli')
@@ -4464,6 +4484,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/model',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       if (req.method !== 'POST') {
@@ -4512,6 +4533,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/terminal-probe',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       const report = { ok: true }
@@ -4572,6 +4594,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/terminal-try',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       const url = new URL(req.url ?? '/', 'http://localhost')
@@ -4608,6 +4631,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/steer',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       if (req.method !== 'POST') {
@@ -4661,6 +4685,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/stop',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       if (req.method !== 'POST') {
@@ -4690,6 +4715,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/session',
+    auth: 'required',
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const cli = url.searchParams.get('cli') ?? 'claude'
@@ -4744,6 +4770,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/static',
+    auth: 'required',
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const name = path.basename(url.searchParams.get('file') ?? '')
@@ -4769,6 +4796,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/pty',
+    auth: 'required',
     handler: (req, res) => {
       if (!nodePty) {
         res.statusCode = 503
@@ -4904,6 +4932,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/pty-input',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       let body
@@ -4925,6 +4954,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/pty-resize',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       let body
@@ -4946,6 +4976,7 @@ const TERM_GEOM = { value: null, recent: [] }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/pty-close',
+    auth: 'required',
     handler: async (req, res) => {
       res.setHeader('content-type', 'application/json; charset=utf-8')
       let body

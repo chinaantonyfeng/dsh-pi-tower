@@ -881,6 +881,6 @@ export function registerArtifactRoutes(ctx, { getRoots, label = 'ai-panel: artif
     ['/dsh-ai-panel/open', makeOpenHandler({ getRoots })],
   ]
   for (const [routePath, handler] of routes) {
-    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: routePath, handler }), label)
+    ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: routePath, handler, auth: 'required' }), label)
   }
 }

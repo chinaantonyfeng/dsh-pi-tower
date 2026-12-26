@@ -3,8 +3,12 @@
 在一个界面里调用七个 AI 编程命令行助手：**Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code**。
 
 > 本项目是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**第三方插件**，
-> 不是 DeepSeek 官方出品，也未获其背书。已在 DSH **0.3.0-rc.5** 上验证；
+> 不是 DeepSeek 官方出品，也未获其背书。1.87.2 起要求 DSH **≥ 0.3.0-rc.5**（已在 0.3.0-rc.5 上验证）；
 > DSH 官方声明目前处于 developer preview，会有兼容性破坏性变更。
+
+![派塔台：七个 CLI 编程助手，一屏调度（商店界面示意）](assets/screens/shot-01-seats.png)
+
+<sub>商店插画中的界面与数据为自绘示意，详见 <a href="#安装">安装</a> 下方的素材说明。</sub>
 
 ## 它做什么
 
@@ -31,8 +35,9 @@
 
 ## 安装
 
-1. 先装好 DeepSeek Harness，并确认能正常对话（本项目在 **0.3.0-rc.5** 上验证）。
-2. 装上它，二选一：
+1. 先装好 DeepSeek Harness ≥ **0.3.0-rc.5**，并确认能正常对话。
+2. 装上派塔台，任选一种：
+   - **在 DSH Market 里装（推荐）**：打开 DSH 左侧「插件」→「插件市场」，搜索 `dsh-pi-tower` 或 `chinaantonyfeng/dsh-pi-tower`，按提示安装。
    - **对 DSH 说一句话就行，不用先下载**：「用 `plugin_manager` 的 `install_bundle` 安装
      `git+https://github.com/chinaantonyfeng/dsh-pi-tower.git#<main 的完整 40 位提交号>`」。
      提交号让 DSH 自己取：`GET https://api.github.com/repos/chinaantonyfeng/dsh-pi-tower/commits/main` 里的 `sha`
@@ -48,6 +53,10 @@
 > （插件页「允许这些脚本并重试」，或 `install_bundle` 的 `approvedBuilds`）。
 > 装完请读 `skills/pi-tower/SKILL.md` 并照它装七家 CLI、配模型：每一步先把命令给用户看并得到同意，密钥不要回显。需要模型枢纽或内置飞书时，主技能会路由到随附的 `skills/pi-tower-model-hub/SKILL.md` 与 `skills/pi-tower-feishu/SKILL.md`。
 > 以后要更新，就换成 main 的新提交号再装一次（只有钉完整提交号的 Git 来源才能更新）。
+
+> **权限与边界**：派塔台 1.87.2 起把全部浏览器业务路由显式声明为需要 DSH 宿主认证，并声明对 `connection` 的依赖；唯一匿名入口是供本机 Claude CLI 回传工具审批的 MCP 回调，它仍受 DSH 0.3 的 Host/Origin 来源检查约束，处理器只接受回环来源并要求当轮随机 UUID。飞书入站走进程内桥接，不开放公网回调端口。详细说明与版本变更见 [docs/DETAIL.md](docs/DETAIL.md)。
+
+> **商店素材**：仓库 `assets/screens/` 下的宣传图是为商店绘制的界面示意，用量等数字为演示数据，不代表任何真实用户的账户或统计；实际界面和用量以你安装后的产品为准。
 
 ## 依赖
 

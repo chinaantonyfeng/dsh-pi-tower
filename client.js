@@ -1625,12 +1625,18 @@ function menuIcon(name) {
 .ap-hud-time{opacity:.62;font-variant-numeric:tabular-nums}
 @keyframes ap-spin{to{transform:rotate(360deg)}}
 @keyframes ap-pulse{0%,100%{opacity:.28}50%{opacity:.85}}
-/* 产物灯箱：挂在 document.body 上（面板之外），所以样式必须在这里 */
-.ap-art-lb{position:fixed;inset:0;z-index:2147483600;display:flex;flex-direction:column;background:rgba(0,0,0,.84)}
+/* 产物灯箱：挂在 document.body 上（面板之外），所以样式必须在这里。
+   ★ 2026-12-26 用户反馈：原先 inset:0 会画到 Electron 标题栏下面，预览栏最右的「关闭」
+     正好叠在 DSH 原生窗口右上角的关闭按钮下，误点就把整个 DSH 关了。浮层必须从标题栏
+     安全区下方开始：优先用 Electron 的 titlebar-area-height，浏览器里退回 48px。
+     标题栏仍归 DSH，预览的关闭按钮要完整露在内容区内，并明确写「关闭预览」。 */
+.ap-art-lb{position:fixed;left:0;right:0;bottom:0;top:48px;top:max(48px,env(titlebar-area-height,0px));z-index:2147483600;display:flex;flex-direction:column;background:rgba(0,0,0,.88);box-shadow:0 -1px 0 rgba(148,163,184,.22),0 -16px 40px rgba(0,0,0,.35)}
 .ap-art-lb-bar{flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:8px 12px;color:#e2e8f0;font-size:12px;background:rgba(0,0,0,.55)}
 .ap-art-lb-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .ap-art-lb-btn{flex:0 0 auto;border:1px solid rgba(255,255,255,.3);border-radius:7px;background:none;color:#e2e8f0;font:inherit;font-size:12px;line-height:1;padding:6px 9px;cursor:pointer;text-decoration:none}
 .ap-art-lb-btn:hover{background:rgba(255,255,255,.16)}
+.ap-art-lb-btn.is-close{border-color:rgba(125,211,252,.62);background:rgba(56,189,248,.16);color:#f8fafc;font-weight:600;padding:6px 12px}
+.ap-art-lb-btn.is-close:hover{background:rgba(56,189,248,.3);border-color:rgba(186,230,253,.85)}
 .ap-art-lb-zoom{flex:0 0 auto;min-width:46px;text-align:center;font-variant-numeric:tabular-nums;opacity:.8}
 .ap-art-lb-scroll{flex:1 1 auto;min-height:0;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:12px;box-sizing:border-box}
 .ap-art-lb-img{display:block;height:auto;cursor:zoom-out;background:rgba(255,255,255,.04)}
@@ -2497,7 +2503,9 @@ function menuIcon(name) {
         h('a', {
           className: 'ap-art-lb-btn', href: artifactUrl(filePath), target: '_blank', rel: 'noopener noreferrer',
         }, '新窗口'),
-        h('button', { className: 'ap-art-lb-btn', onClick: onClose }, '关闭')),
+        h('button', {
+          type: 'button', className: 'ap-art-lb-btn is-close', title: '只关闭这个产物预览（Esc），不会关闭 DSH', 'aria-label': '关闭产物预览', onClick: onClose,
+        }, '关闭预览（Esc）')),
       h('div', { className: 'ap-art-lb-scroll', onClick: (event) => event.stopPropagation() },
         h('img', {
           className: 'ap-art-lb-img', src: artifactUrl(filePath), alt: name,
@@ -2567,7 +2575,9 @@ function menuIcon(name) {
         h('span', { className: 'ap-art-lb-name', title: filePath }, name),
         h('a', { className: 'ap-art-lb-btn', href: artifactUrl(filePath, true), download: name }, '下载'),
         h('button', { className: 'ap-art-lb-btn', onClick: openWithSystem }, '用系统程序打开'),
-        h('button', { className: 'ap-art-lb-btn', onClick: onClose }, '关闭')),
+        h('button', {
+          type: 'button', className: 'ap-art-lb-btn is-close', title: '只关闭这个产物预览（Esc），不会关闭 DSH', 'aria-label': '关闭产物预览', onClick: onClose,
+        }, '关闭预览（Esc）')),
       h('div', { className: 'ap-art-view-body', onClick: (event) => event.stopPropagation() }, content),
       error ? h('div', { className: 'ap-art-view-err' }, error) : null));
     }
@@ -4232,7 +4242,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v86'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v87'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,
