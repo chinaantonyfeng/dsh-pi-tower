@@ -27,6 +27,79 @@ export const MCODE_DIRECT = {
   models: ['MiniMax-M4', 'MiniMax-M3.1-Flash', 'DeepSeek-Flash'],
 }
 
+function usageNumber(value) {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+/**
+ * 把 apihub `/admin/api/usage` 的「席位 × 模型」累计行，整理成派塔台用量看板要用的
+ * 「每席一行」结构。只在进程内做算术，不改 apihub，也不估算上游没有返回的 token。
+ *   - stats 是 apihub 的全量累计聚合（requests / prompt_tk / completion_tk / errors）
+ *   - recent 是它返回的最近一段请求样本（最多 100 条，用于最近活跃/延迟/状态）
+ * 上游失败或流式中断的请求可能记 0 token，所以 tokens 为 0 不等于没调用过。
+ */
+export function summarizeHubUsage(stats, recent, state = { seats: {} }) {
+  const rows = Array.isArray(stats) ? stats : []
+  const sample = Array.isArray(recent) ? recent : []
+  const totals = { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, errors: 0, successRate: null }
+  for (const r of rows) {
+    totals.requests += usageNumber(r?.requests)
+    totals.promptTokens += usageNumber(r?.prompt_tk)
+    totals.completionTokens += usageNumber(r?.completion_tk)
+    totals.errors += usageNumber(r?.errors)
+  }
+  totals.totalTokens = totals.promptTokens + totals.completionTokens
+  totals.successRate = totals.requests > 0
+    ? Math.round(Math.max(0, totals.requests - totals.errors) / totals.requests * 1000) / 10
+    : null
+  const seats = {}
+  const knownAgents = new Set()
+  for (const seat of HUB_SEATS) {
+    const agentName = `win-${seat.key}`
+    knownAgents.add(agentName)
+    const own = rows.filter((r) => String(r?.agent_name ?? '') === agentName)
+    const ownRecent = sample.filter((r) => String(r?.agent_name ?? '') === agentName)
+    const s = { key: seat.key, label: seat.label, agentName, agentId: Number(state?.seats?.[seat.key]?.agentId ?? 0) || 0 }
+    for (const r of own) {
+      s.requests = (s.requests ?? 0) + usageNumber(r.requests)
+      s.promptTokens = (s.promptTokens ?? 0) + usageNumber(r.prompt_tk)
+      s.completionTokens = (s.completionTokens ?? 0) + usageNumber(r.completion_tk)
+      s.errors = (s.errors ?? 0) + usageNumber(r.errors)
+    }
+    s.requests = s.requests ?? 0
+    s.promptTokens = s.promptTokens ?? 0
+    s.completionTokens = s.completionTokens ?? 0
+    s.errors = s.errors ?? 0
+    s.totalTokens = s.promptTokens + s.completionTokens
+    s.successRate = s.requests > 0 ? Math.round(Math.max(0, s.requests - s.errors) / s.requests * 1000) / 10 : null
+    s.models = own.map((r) => ({
+      name: String(r.model_name ?? '未知模型'),
+      requests: usageNumber(r.requests),
+      promptTokens: usageNumber(r.prompt_tk),
+      completionTokens: usageNumber(r.completion_tk),
+      totalTokens: usageNumber(r.prompt_tk) + usageNumber(r.completion_tk),
+      errors: usageNumber(r.errors),
+    })).sort((a, b) => b.requests - a.requests || b.totalTokens - a.totalTokens)
+    const lat = ownRecent.map((r) => Number(r?.latency_ms)).filter((n) => Number.isFinite(n) && n >= 0)
+    s.avgLatencyMs = lat.length ? Math.round(lat.reduce((a, b) => a + b, 0) / lat.length) : null
+    s.lastActive = ownRecent[0]?.ts ? String(ownRecent[0].ts) : ''
+    s.lastModel = ownRecent[0]?.model_name ? String(ownRecent[0].model_name) : ''
+    s.lastStatus = ownRecent[0] && Number.isFinite(Number(ownRecent[0].status)) ? Number(ownRecent[0].status) : null
+    seats[seat.key] = s
+  }
+  const unknown = rows.filter((r) => !knownAgents.has(String(r?.agent_name ?? '')))
+  const other = { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, errors: 0 }
+  for (const r of unknown) {
+    other.requests += usageNumber(r.requests)
+    other.promptTokens += usageNumber(r.prompt_tk)
+    other.completionTokens += usageNumber(r.completion_tk)
+    other.errors += usageNumber(r.errors)
+  }
+  other.totalTokens = other.promptTokens + other.completionTokens
+  return { totals, seats, other, sampleCount: sample.length, updatedAt: new Date().toISOString() }
+}
+
 // 各 CLI 自己接受的思考档位（与对话页下拉一致）。真正展示给用户的选项还会
 // 先和「模型元数据里声明的档位」取交集；没有模型元数据时才退回这里。
 const SEAT_EFFORT_LEVELS = {
@@ -260,7 +333,11 @@ export async function hubSnapshot(config) {
     out.tokens = Array.isArray(tokens) ? tokens.map((t) => ({ id: t.id, agent_id: t.agent_id, agent_name: t.agent_name, token_tail: t.token_tail, enabled: t.enabled, created_at: t.created_at })) : []
     const names = [...new Set(out.models.filter((m) => m.enabled).map((m) => m.display_name || m.model_id).filter(Boolean))]
     out.effortChoices = effortChoicesBySeat(config, names)
-    if (usage) out.usage = { stats: usage.stats ?? [], recent: (usage.recent ?? []).slice(0, 30) }
+    if (usage) {
+      const stats = Array.isArray(usage.stats) ? usage.stats : []
+      const recent = Array.isArray(usage.recent) ? usage.recent.slice(0, 100) : []
+      out.usage = { stats, recent, ...summarizeHubUsage(stats, recent, state) }
+    }
     out.admin.available = true
   } catch (error) {
     out.admin.error = String(error?.message ?? error)

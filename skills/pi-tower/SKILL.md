@@ -1,33 +1,45 @@
 ---
 name: pi-tower
-description: "Use when 用户要安装、配置、自检或使用派塔台（PI TOWER）面板 —— 在一个界面里调用 Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code 七个 CLI agent。含：从零装机（装 CLI、配 API key 与模型、验证）、路径与工作目录怎么配、面板各功能怎么用、常见报错怎么修。Windows 版。"
-version: 1.73.0
+description: "Use when 用户要安装、配置、自检或使用派塔台（PI TOWER）面板 —— 在一个界面里调用 Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code 七个 CLI agent。含：从零装机、配 API key 与模型、模型枢纽与内置飞书的入口与分工、七席升级提示、路径/工作目录、新版面板功能与排障。Windows 版，对应派塔台 1.87.1。"
+version: 1.87.1
 ---
 
 # 派塔台（PI TOWER）· Windows 装机与使用手册
 
-派塔台是 DSH 的一个插件：在左侧栏给七个 CLI agent 各一个入口，统一对话、终端、审批、体检与自动任务。
+派塔台是 DSH 的一个插件：在左侧栏给七个 CLI agent 各一个入口，统一对话、终端、审批、体检与自动任务；还带一个**模型枢纽**（统一管六席的模型渠道、密钥与席位令牌）和**内置飞书 IM**（五席可各自扫码接一个飞书机器人）。
 它**不自研 agent 能力** —— 各家 CLI 怎么干活、怎么记记忆，都归它们自己。
+
+**随插件自动安装三份技能**（都在 `%USERPROFILE%\.dsh\skills\`，本文件是总入口）：
+
+| 技能 | 什么时候加载 / 读 |
+|---|---|
+| `pi-tower`（本文件） | 安装/自检/更新七个 CLI、直连方式配一个 key、面板各项功能、通用排障 |
+| `pi-tower-model-hub` | 用户要用**模型枢纽**：把多家 AI 服务统一接给 Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode，配渠道/模型/席位/用量，或「模型枢纽」页提示网关不可达 / 管理接口未连接 |
+| `pi-tower-feishu` | 用户要**接入飞书**：扫码创建机器人、手动凭据、白名单、同会话、富文本回复、Claude 三按钮审批卡、审批方式与权限修复 |
+
+**先问清用户想走哪条路**：只用一个服务、一两个 CLI，可以按本文件第 3 步直连；想「一个 key 给多个 CLI 共用、以后换模型只改一处」，先读 `pi-tower-model-hub` 并走模型枢纽（推荐，也是新版的主打用法）。飞书是独立可选能力，与用不用模型枢纽无关。
 
 ## 用户要提供什么（★ 只有这些）
 
 | # | 用户给你什么 | 说明 |
 |---|---|---|
-| 1 | **一个 API key** | 哪家的都行（Anthropic / OpenAI / DeepSeek / MiniMax / 通义 / 智谱 / 硅基流动 / OpenRouter / 自建中转 …） |
-| 2 | 非常见厂商时：**服务地址（base URL）+ 模型名** | 不确定就问，**不要瞎猜 base URL** |
-| 3 | 一句同意 | 允许你代跑安装命令、允许你写各家的配置文件 |
-| 4 | （只有用 MiniMax Code 且走托管登录时）**他自己跑一次 `mcode login --region cn`** | 登录要浏览器和账号，只能由用户自己做；走 key 方式就不需要这一条（见 3.2） |
+| 1 | **他自己的上游 API key** ★ 用户自己负责获取、充值、保管 | 哪家的都行（Anthropic / OpenAI / DeepSeek / MiniMax / 通义 / 智谱 / 硅基流动 / OpenRouter / 自建中转 …）。**不要把 key 发在对话里，也不要叫用户把它发给你**：走模型枢纽时让用户自己在派塔台「渠道 / 供应商」表单里填；走直连时让用户自己写进本机凭据/环境变量，或经他明确同意后由你在本机进程内读取后转写，全程不回显、不落台账/仓库。 |
+| 2 | 非常见厂商时：**服务地址（base URL）+ 模型名** | 不确定就问，**不要瞎猜 base URL 或模型名** |
+| 3 | 一句同意 | 允许你代跑安装/升级命令、写必要的本机配置文件；写前备份、不覆盖无关设置 |
+| 4 | （只有用 MiniMax Code 且走托管登录时）**他自己跑一次 `mcode login --region cn`** | 登录要浏览器和账号，只能由用户自己做；走 key 方式或模型枢纽同步就不需要这一条 |
+| 5 | （只有接飞书时）**用户本人用飞书 App 扫码并在手机确认** | 也可以由用户在抽屉里手填飞书应用的 App ID / App Secret；不要让他把 Secret 发进对话。详见 `pi-tower-feishu` |
 
 用户的基础：**Windows 10/11 上装好 DSH 并能正常对话**，再装派塔台插件（这份技能随插件自动装到 `%USERPROFILE%\.dsh\skills\pi-tower\SKILL.md`）。
 要代理才能连的服务：**让用户自己配好代理**（面板不代配）。
 
-**剩下的一切由你（DSH agent）来做**；面板自己**不装 CLI、不写各家配置、不写密钥文件**。
+**除密钥由用户掌控外，剩下能代做的都由你（DSH agent）来做**：自检、装/升 CLI、写配置前备份、逐家验证。面板平时**不自作主张装 CLI 或改别家配置**；只有用户明确点「设为默认」（claude / codex 的模型行）或「应用并同步六席」（模型枢纽）时才写，且写前自动备份。注意：新版有模型枢纽后，**优先引导用它的「应用并同步六席」去写六席配置，不要另手写一套互相打架**。
 
 ## 总流程（五步）
 
-1. **自检** → 2. **装缺的 CLI** → 3. **配 key 与模型** → 4. **验证** → 5. **告诉用户怎么用**
+1. **自检** → 2. **选路线（直连 / 模型枢纽）并装缺的 CLI 与可选网关** → 3. **配 key 与模型** → 4. **验证** → 5. **告诉用户怎么用**
 
 只想用其中一两家就只装那几家；其余在面板里显示「没装」是正常的。
+模型枢纽需要额外安装独立的 apihub 网关；是否使用由用户决定，不想装就用直连，其余面板功能照常。
 
 ---
 
@@ -69,11 +81,13 @@ Windows 注意事项：
 
 ## 第 3 步：配 key 与模型（★ 这一步让「只给 key 就能用」成立）
 
+> **先选路线**：想「一次配置，Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode 六席共用渠道、按席独立令牌与用量」→ 读 `pi-tower-model-hub`，按它先装 apihub、再用 `ai_panel_setup` 写网关地址与令牌文件路径，随后由用户在模型枢纽表单里录入上游 key。下面的 3.1–3.2 是**不装网关的逐家直连手册**（只用一个服务/一两个 CLI 时更轻）；两条路不要同时给同一席写两套模型配置。
+
 ### 3.0 先问用户三件事
 
 1. **key 是哪家的？**
-2. **key 本身**（**不要在回复里回显**）。
-3. 非常见厂商：**base URL** 和 **模型名**。
+2. **他自己把 key 放到哪里了？** ★ 不要让用户在对话里发 key。推荐：走模型枢纽→用户自己填进「渠道 / 供应商」的 API Key 栏；直连→用户自己在 DSH 凭据/系统环境变量里建好（或只看面板已有 provider，用面板「设为默认」），或者由用户明确同意后由你在本机非回显地接收并转写——凭据值只在本机进程内用，**不回显、不写进回复/代码/git/台账/记忆**。
+3. 非常见厂商：**base URL** 和 **模型名**（不确定就问，不要猜）。
 
 **key 是哪家的，就配到能接那家的 CLI 上** —— 一家 key 不一定各家都能用；用不了的那几家如实告诉用户「这家要另一家的 key」。
 
@@ -87,7 +101,7 @@ Windows 注意事项：
 | `MINIMAX_API_KEY` | codex / openclaw / **mcode** | 同名环境变量（**优先**）→ `%USERPROFILE%\.mmx\config.json` 的 `api_key` |
 | `MINIMAX_CN_API_KEY` | pi | 面板自己从上面的 MiniMax key 填（并把 pi 环境里的 `MINIMAX_API_KEY` 删掉，免得选错端点） |
 
-- 写环境变量：`setx VECTIDE_API_KEY "<key>"`（用户级）→ **必须重启 DSH 才生效**。
+- 写环境变量：由用户在终端自己执行 `setx VECTIDE_API_KEY "<key>"`（用户级）→ **必须重启 DSH 才生效**；若你代设，必须先给用户看清将只写哪个变量并得到同意，命令和回执里不出现明文。
 - **不要手改 DSH 的凭据库文件**，除非用户明确要求；真要改就先把整个文件复制一份备份，改完确认 DSH 还能正常启动。
 - key **绝不**写进项目代码、git、对话、台账或记忆。
 
@@ -163,7 +177,7 @@ wire_api = "responses"
   - `api` 按服务商协议填（本机在用 `anthropic-messages`，此时 baseUrl 不带 `/v1`；其它取值以 pi 文档为准）。
   - `apiKey` 可以写成 `"$环境变量名"` 让 pi 从环境读 —— 面板正是这样把 `VECTIDE_API_KEY` 传给 pi 的。
   - 模型项可选 `reasoning`、`input`。
-- 面板**不改** pi 的任何文件。
+- **直连模式**下面板不改 pi 的文件；**模型枢纽模式**下只有用户点「应用并同步六席」才写 pi 的 router 模型表/默认模型（写前备份），由专项技能 `pi-tower-model-hub` 负责。
 
 #### OpenCode
 
@@ -186,7 +200,7 @@ wire_api = "responses"
 }
 ```
 
-  面板会给 opencode 注入 `VECTIDE_API_KEY`；**面板不改**它的任何文件。
+  直连模式下面板会给 opencode 注入 `VECTIDE_API_KEY`、不改它的文件；模型枢纽模式下仅在用户「应用并同步六席」时写入 router 模型表与默认模型（含必需的 `limit.output`，写前备份）。
 
 #### OpenClaw（★ 用它自带的非交互命令，别手写 JSON）
 
@@ -205,14 +219,14 @@ openclaw config validate                                    # 写完校验
   - **全新安装推荐 `openclaw onboard`**（引导 auth / models / Gateway / workspace）。
   - 状态：`openclaw doctor`、`openclaw health`。
   - **不要手改 `gateway` 段**：面板会自己起 `openclaw gateway --port 18789` 并保持它活着；起不来时面板自动退回 `--local`（不经网关也能跑）。
-- 面板**不改** openclaw 的任何文件。
+- 直连模式下面板不改 openclaw 的文件；模型枢纽模式下同步会在用户点击后写默认模型与 `.env` 的枢纽令牌（写前备份），若令牌变化且无轮次在跑会重启其网关。细节与排障读 `pi-tower-model-hub`。
 
 #### Hermes
 
 - **加 key（可非交互）**：`hermes auth add <provider> --type api-key --api-key "<key>" --label "<备注>"`（provider id 例如 `anthropic` / `openai-codex` / `openrouter`，以 `hermes model` 列出的为准）。查看：`hermes auth list`、`hermes auth status`。
 - **选默认模型（交互，必须用户自己跑）**：`hermes model` 或 `hermes setup model`。
 - 验证：`hermes status`。
-- 面板**不改** hermes 的任何文件（只在配置了 `hermesHome` 时传 `HERMES_HOME`）。
+- 直连模式下面板不改 hermes 的文件（只在配置了 `hermesHome` 时传 `HERMES_HOME`）；模型枢纽模式下仅在用户「应用并同步六席」时写其 `config.yaml` 的 router provider / 默认模型（写前备份）。
 
 #### MiniMax Code（`mcode`）★ 用它自带的命令，别手写它的配置
 
@@ -228,7 +242,7 @@ openclaw config validate                                    # 写完校验
   - **只对某一次运行**：`mcode exec --model minimax/<id> "…"`（面板里选了模型就是这么传的，**只对本次运行生效**）。
   - **改它的默认模型**：改 `%USERPROFILE%\.minimax\config.yaml` 里的 `defaultModel:` 一行。★ 规矩同其它家：**先把要改的那一行给用户看 → 得到同意 → 先备份（`copy <文件> <文件>.bak`）→ 再改**。★ **那个文件里有一行 `apiKey:` —— 绝对不要打印该文件的全部内容，也不要把它贴进对话 / 日志 / 台账**；只读你要改的那一行、只写那一行。
 - **验证判据**（面板与手动都一样）：`mcode exec --output-format json --cwd <目录> "只回复两个字：收到"` → 退出码 0 + `status === "succeeded"` + `output` 有正文（**不要只看 usage**）。续接：`mcode exec --cwd <目录> --session <上一次的 sessionId> --output-format stream-json "…"` → 流里出现 `session.resumed`，且模型答得出上一轮的内容；`sessionId` 形如 `mvs_<32 hex>`。
-- **面板不改 mcode 的任何文件**：面板既不读也不写 `%USERPROFILE%\.minimax`；它的「设为默认」是灰的。
+- **mcode 始终直连，不纳入模型枢纽**：枢纽同步不碰 mcode 的文件，也不计入六席用量；它的「设为默认」是灰的。用直连命令或它自己的 CLI 改配置，不要把 mcode 的模型写进枢纽 ACL 里凑数。
 - **常见报错**：
   - `was compiled against a different Node.js version … NODE_MODULE_VERSION` → 用**真 `node.exe`** 跑（面板已经这么做）；手动跑时别用 Electron 自带的 node 模式。
   - `does not support reasoning effort selection` → 这个模型不支持 `--effort`，去掉它（或换模型）。
@@ -251,13 +265,23 @@ openclaw config validate                                    # 写完校验
 
 ## 第 5 步：告诉用户怎么用（讲人话）
 
-- **左侧栏七个图标** = 七个 agent；点头部「总览」看每家一张卡（能不能用 + 擅长什么）。
+- **左侧栏七个坐席图标** = 七个 agent；点头部「总览」看每家一张卡（能不能用 + 擅长什么）。下面另有「**模型枢纽**」和「更多」，没配置成功的项如实说，不要假装已连通。
 - **空状态的三张示例卡**可以点，点一下就把提示词填进输入框；输入框上方的**起手式**（解释代码 / 修报错 / 写脚本 / 总结文件）同理。
 - **右上角**：体检（看各家状态与失败原因）、收起、导出、终端、高级设置（右栏默认收起）、新对话。
 - **右侧一列横杠** = 提问刻度，一次提问一根，点一下跳到那一轮。
 - **终端页签**是各家自己的 TUI：回看 / 复制 / 同步到对话。
 - **自动任务**（`/bots`）让某个 agent 按间隔或目录变化自己干活。
 - 报错气泡已经说人话（「发生了什么 + 你该做什么」），原始报错折叠在下面。
+- **模型枢纽（1.87.1 新版界面）**：点左侧「模型枢纽」默认进入「总览与用量」——渐变 Hero 卖点「不折腾第三方 API，让六个 AI 编程搭子共用一套模型」、六席接入拓扑图、四张指标（渠道 / 可用模型 / 令牌就绪席位 / 累计调用）与六张用量卡。五个分区是「总览与用量」「渠道 / 供应商」「模型池」「席位分配」「同步与记录」。页面首次连不上会显示「立即重试」并每 8 秒自动重试；之后每 8 秒静默刷新，**正常现象，不用叫用户反复 Ctrl+R**。用量只展示 apihub 真账：上游失败或流式中断可能让某次 token 记 0（例如 Pi 有调用但 0 tokens），请求与错误仍计数；MiniMax Code 直连官方、不在六席用量里。详细配置一律读 `pi-tower-model-hub`。
+- **飞书（1.86+，1.87.0/1.87.1 增强）**：支持 `Claude Code / Codex / Pi / OpenCode / MiniMax Code` 五席，每席右上角有「**飞书**」按钮和抽屉；Hermes / OpenClaw 不在内置范围（各有官方飞书插件）。扫码即可创建机器人，飞书和电脑端读写同一条线程与同一个原生会话；电脑端消息不会外发飞书。详细接入与审批卡规则一律读 `pi-tower-feishu`。
+- **七席升级提示（只读）**：侧栏某个坐席名后/体检版本号后出现绿色圆底向上箭头 ↑（title/悬浮提示「已装 x，最新 y」）表示有新版本，**它只是提示，不是自动升级**。文案告诉用户哪些可升；升级前先征得同意、逐个升并 `--version` 复核，不能凭箭头就声称已升级。`OpenCode` 等已最新时不显示。
+
+### 用户点头后怎么帮七席升级
+
+1. 以面板实际体检 / 绿色箭头提示为准报出「已装版本 → 最新版本」；不要凭本文件的发布日期猜最新版。
+2. 先等该席当前回合结束；npm 管理的六家按第 2 步对应安装命令重跑（把包名加 `@latest`；Pi / OpenCode / mcode 的 `--ignore-scripts`、`--allow-scripts`、registry 等参数照抄，不要省）。Hermes 走它的官方安装器 / `hermes update`，成功判据是版本号升上去且普通命令不再报剩余更新。
+3. 每家升级后跑 `<cli> --version` 或不取密钥的只读探针，再请面板刷新体检；若升级改动了配置格式导致某席不通，按第 4 步验证并查专项技能。**不要升完就被绿色箭头自动带入下一家；也绝不升没被同意的席位。**
+4. 升级后若某字段在上下文里仍显示旧值，先重启 DSH 再判断，不要连续重复安装。
 
 ---
 
@@ -267,11 +291,14 @@ openclaw config validate                                    # 写完校验
 
 - `paths`：`{"claude": "<claude 可执行文件的绝对路径>"}`；给空字符串 = 清掉这一项，交给自动发现。
 - `cwds`：`{"claude": "<工作目录的绝对路径>"}`；给空字符串 = 用默认目录。
+- `hubBaseUrl`：模型枢纽的 apihub 网关地址，例如 `"http://127.0.0.1:3111"`；只写地址，不写令牌；给空字符串清除 `router.baseUrl`。
+- `hubAdminTokenFile`：apihub 管理令牌文件的**绝对路径**（默认位置是 `%USERPROFILE%\.apihub\hub.tok`，传给工具前先把 `%USERPROFILE%` 展开成你本机主目录的真实绝对路径）；工具只核对文件存在并写路径，不读取/回显内容。注意这不是上游 API key，也不是填写令牌字符串的地方。给空字符串清除。
 - 只写**派塔台自己的配置**（走官方 configEditor）。**绝不写任何一家的内部配置文件**（`~/.claude`、`~/.codex`、`~/.pi`、`~/.config/opencode`、openclaw 的配置 …），也**不写它们的记忆库**。
 - 这个 profile 存不了插件配置时，apply 会改写面板的**本机配置** `%USERPROFILE%\.dsh\ai-panel-config.json`（不进包、不进 git），**下次面板启动时生效**（重启 DSH，或在「插件」页把派塔台关一次再开）。
 - 面板还认两个本机配置项：`extraSearchDirs`（额外搜索目录 / npm 前缀）与 `openclawSnapshotsRoot`（openclaw 私有快照根目录）。
 - 走 configEditor 的 apply 会让面板重启一次；**有 agent 正在跑时它会拒绝** —— 先等那一轮答完，或让用户点「停止」。
-- 路径写错/不存在时工具直接报错，不会写进去。
+- 路径/目录/令牌文件不存在时工具直接报错，不会写进去；`hubBaseUrl` 只接受 http/https，拒绝在 URL 里内嵌用户名或密码（不要把任何密钥拼进地址）。
+- 上述 `apply` 本身不安装 apihub、不创建渠道、不填上游 key、不同步六席；完整顺序见 `pi-tower-model-hub`。
 
 ---
 
@@ -292,14 +319,19 @@ openclaw config validate                                    # 写完校验
 | mcode 报 `NODE_MODULE_VERSION` 不匹配 | 用真 `node.exe` 跑（面板已经这么做）；手动跑别用 Electron 自带的 node 模式 |
 | mcode 报 `does not support reasoning effort selection` | 这个模型不支持 `--effort`：去掉思考档或换模型 |
 | mcode 报 `--permission ask requires an interactive host` | 无人值守只能用 `smart` / `full` / `off`；`ask` 只在 TUI / ACP 里可用 |
+| 模型枢纽显示「网关不可达 / 管理接口未连接 / 尚未配置 router.baseUrl / 缺少 apihub 管理令牌」 | 读 `pi-tower-model-hub`：确认 apihub 已在 `127.0.0.1:3111` 健康、用 `ai_panel_setup` 写网关地址与令牌文件路径、重载后再看；页面自己会每 8 秒重试 |
+| 模型枢纽用量卡显示 0 tokens 或成功率偏低 | 对照「失败 N 次」与「最近请求」状态码/错误；token 0 可能是上游失败/流式中断的真实记账，不是 UI 算错。MiniMax Code 不在六席统计内 |
+| 飞书扫码后没连上 / 发消息没回复 / 收不到审批按钮 | 读 `pi-tower-feishu`：先看抽屉状态与最近错误；白名单默认只认主人；群聊默认忽略需 @；旧机器人按提示「扫码补开飞书权限」 |
+| 某家连上了但出现 401 / 403，且在用模型枢纽 | 先确认「应用并同步六席」是否成功、错误属于哪一席；不要绕过面板另手写一套配置把枢纽同步覆盖掉。OpenClaw 是常驻网关，同步后可能需其自身重载，按专项技能排查 |
 
 ---
 
 ## 边界（别越线）
 
 1. **不写任何一家的记忆库** —— 面板与本技能都只读探测、如实报告。mcode 的数据目录 `%USERPROFILE%\.minimax` 面板**既不读也不写**。
-2. **不替用户申请账号**；面板自己只**读** key（DSH 凭据库 / 环境变量 / `~/.mmx/config.json`），**从不写**密钥文件；它唯一会写的别家文件，是 claude 的 `settings.json` 与 codex 的 `config.toml` 里的**模型行**（仅当用户点「设为默认」，且先备份）。你代写各家配置时：先给用户看、得到同意、已存在的文件先备份、key 不回显、不写进代码 / git / 对话 / 台账。
+2. **不替用户申请账号、不替用户购买/充值 API**；上游 key 由用户自己提供。直连模式下，你按上文代写各家配置前：先给用户看、得到同意、已有文件先备份、key 不回显、不写进代码 / git / 对话 / 台账。模型枢纽模式下上游 key 只经用户自己的手进派塔台→apihub 加密存库，管理令牌文件与席位令牌明文只在受保护本机文件/服务端内存里；前端和工具回执只显示指纹/尾号。飞书 App Secret 只由用户手填或扫码创建自动写入本机 IM 配置，绝不回显。
 3. **不代跑未经用户同意的安装命令**。
 4. 面板不判断对错、不替 agent 做决定 —— 它只负责把任务交给 CLI 并把过程呈现出来。
 5. 面板给 Claude 传的拒绝清单是**运行时在本机生成**的 `%USERPROFILE%\.dsh\ai-panel-guardrails.claude.json`：只用来拒绝 Claude 读用户自己的凭据文件，不改 Claude 的任何配置。
 6. **发布包里没有任何一台机器的路径、用户名、内网地址或密钥** —— 各家路径与工作目录一律来自配置（本机配置 / 配置页）或自动发现。
+7. **明确例外写配置**：用户点「模型枢纽 → 应用并同步六席」后，面板会把六席独立令牌、默认模型、模型表写进六个枢纽席位的配置（写前备份；MiniMax Code 不碰）。`ai_panel_setup` 写的是派塔台自身配置（路径/目录/网关地址/令牌文件路径）；三份技能都不会让助手去读或输出任何上游 key、管理令牌明文或 App Secret。

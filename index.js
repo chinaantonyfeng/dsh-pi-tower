@@ -2067,7 +2067,7 @@ const SETUP_PARAMETERS = {
     mode: {
       type: 'string',
       enum: ['check', 'apply'],
-      description: 'check = 只检测并报告（默认）；apply = 把 paths / cwds 写进派塔台自己的配置。',
+      description: 'check = 只检测并报告（默认）；apply = 把 paths / cwds / hubBaseUrl / hubAdminTokenFile 写进派塔台自己的配置（会重启面板）。',
     },
     paths: {
       type: 'object',
@@ -2079,37 +2079,53 @@ const SETUP_PARAMETERS = {
       description: 'apply 用：agent → 工作目录绝对路径；给空字符串表示用默认目录。',
       additionalProperties: { type: 'string' },
     },
+    hubBaseUrl: {
+      type: 'string',
+      description: 'apply 用：模型枢纽 apihub 网关地址，例如 http://127.0.0.1:3111（只写地址，不是密钥）；给空字符串清除 router.baseUrl。',
+    },
+    hubAdminTokenFile: {
+      type: 'string',
+      description: 'apply 用：apihub 管理令牌文件的绝对路径（例如用户主目录下 .apihub/hub.tok），只写路径、绝不读取或回显文件内容；给空字符串清除。',
+    },
   },
   additionalProperties: false,
 }
 
+/** 随插件分发的三份技能：装机主手册，以及模型枢纽 / 内置飞书的专项操作手册。 */
+const BUNDLED_SKILLS = ['pi-tower', 'pi-tower-model-hub', 'pi-tower-feishu']
+
 /**
- * 随插件发一份技能（~/.dsh/skills/pi-tower/SKILL.md），让用户的 DSH 知道
- * 怎么装、装完怎么自检、面板怎么用。升级覆盖；停用插件时删掉——但只删我们
- * 自己写的那份，用户改过就留着。
+ * 安装随插件分发的全部技能到 `~/.dsh/skills/<name>/SKILL.md`，让用户的 DSH
+ * 知道怎么装、怎么统一接模型、怎么接飞书。升级时逐个覆盖有变化的文件；
+ * 停用插件时只删仍与我们写入内容一致的文件（用户改过就留着），且只清理空目录。
  */
 function installSkill() {
-  const source = path.join(path.dirname(fileURLToPath(import.meta.url)), 'skills', 'pi-tower', 'SKILL.md')
-  let content = ''
-  try { content = fs.readFileSync(source, 'utf8') } catch { return () => {} }
+  const sourceRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), 'skills')
   const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-  const dir = path.join(home, 'skills', 'pi-tower')
-  const target = path.join(dir, 'SKILL.md')
-  try {
-    const previous = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null
-    if (previous !== content) {
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(target, content, 'utf8')
-    }
-  } catch {
-    return () => {}
+  const installed = []
+  for (const name of BUNDLED_SKILLS) {
+    const source = path.join(sourceRoot, name, 'SKILL.md')
+    let content = ''
+    try { content = fs.readFileSync(source, 'utf8') } catch { continue }
+    const dir = path.join(home, 'skills', name)
+    const target = path.join(dir, 'SKILL.md')
+    try {
+      const previous = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : null
+      if (previous !== content) {
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(target, content, 'utf8')
+      }
+      installed.push({ dir, target, content })
+    } catch { /* 这一份失败不影响其它技能 */ }
   }
   return () => {
-    try {
-      if (fs.existsSync(target) && fs.readFileSync(target, 'utf8') === content) {
-        fs.rmSync(dir, { recursive: true, force: true })
-      }
-    } catch { /* 留着也无害 */ }
+    for (const { dir, target, content } of installed.reverse()) {
+      try {
+        if (fs.existsSync(target) && fs.readFileSync(target, 'utf8') === content) fs.unlinkSync(target)
+        // 只在目录已空时移除；用户自己放进来的文件绝不碰。
+        if (fs.existsSync(dir) && fs.readdirSync(dir).length === 0) fs.rmdirSync(dir)
+      } catch { /* 留着也无害 */ }
+    }
   }
 }
 
@@ -2179,7 +2195,33 @@ export async function runSetup(ctx, config, args) {
     updates[agent.cwdKey] = dir
   }
   if (unknown.length) throw new Error(`unknown agent: ${unknown.join(', ')}（可用：${AGENTS.map((agent) => agent.cli).join(' / ')}）`)
-  if (!Object.keys(updates).length) throw new Error('apply 需要 paths 或 cwds；只想看现状请用 mode=check')
+  // 模型枢纽的非密钥接线：网关地址与管理令牌文件路径。密钥内容永远不进这个工具的参数或回执。
+  const hubNotes = []
+  if (Object.prototype.hasOwnProperty.call(args, 'hubBaseUrl')) {
+    const raw = String(args.hubBaseUrl ?? '').trim().replace(/\/+$/, '')
+    if (raw) {
+      let parsed
+      try { parsed = new URL(raw) } catch { throw new Error(`hubBaseUrl 不是合法的 http(s) 地址：${raw}`) }
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('hubBaseUrl 只接受 http:// 或 https:// 地址')
+      if (parsed.username || parsed.password) throw new Error('hubBaseUrl 不能内嵌用户名或密码；管理令牌请放在单独的本机令牌文件里')
+    }
+    updates.router = { baseUrl: raw }
+    hubNotes.push(`- router.baseUrl = ${raw || '（已清空，模型枢纽不启用）'}`)
+  }
+  if (Object.prototype.hasOwnProperty.call(args, 'hubAdminTokenFile')) {
+    const file = String(args.hubAdminTokenFile ?? '').trim()
+    if (file) {
+      let stat
+      try { stat = fs.statSync(file) } catch {
+        // 只报“这个路径不存在”，绝不带出任何可能的文件内容。
+        throw new Error(`hubAdminTokenFile 指定的管理令牌文件不存在：${file}（这里要填文件路径，不是令牌内容）`)
+      }
+      if (!stat.isFile()) throw new Error(`hubAdminTokenFile 不是文件：${file}`)
+    }
+    updates.hubAdminTokenFile = file
+    hubNotes.push(`- hubAdminTokenFile = ${file || '（已清空，改用 HUB_ADMIN_TOKEN 凭据）'}`)
+  }
+  if (!Object.keys(updates).length) throw new Error('apply 需要 paths、cwds、hubBaseUrl 或 hubAdminTokenFile；只想看现状请用 mode=check')
 
   const busy = [...BUSY_CLI.entries()]
     .filter(([, child]) => child && child.exitCode === null && processAlive(child.pid))
@@ -2190,15 +2232,19 @@ export async function runSetup(ctx, config, args) {
 
   const entry = ctx.fiber?.entry
   const editor = ctx.get('configEditor')
-  const written = Object.entries(updates)
-    .map(([key, value]) => `- ${key} = ${value || '（清空，交给自动发现）'}`)
-    .join('\n')
+  const written = [
+    ...Object.entries(updates).filter(([key]) => key !== 'router').map(([key, value]) => `- ${key} = ${value || '（清空，交给自动发现）'}`),
+    ...hubNotes,
+  ].join('\n')
   if (!entry || !editor) {
     // 这个 profile 存不了插件配置：退而写面板自己的本机配置文件（不进包、不进 git）。
     const file = LOCAL_CONFIG_FILE()
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true })
-      fs.writeFileSync(file, `${JSON.stringify({ ...readLocalConfig(), ...updates }, null, 2)}\n`, 'utf8')
+      const local = readLocalConfig()
+      const next = { ...local, ...updates }
+      if (updates.router) next.router = { ...(local.router ?? {}), ...updates.router }
+      fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
     } catch (error) {
       throw new Error(`这个 profile 不能保存插件配置，写 ${file} 也失败：${error?.message ?? error}`)
     }
@@ -2206,7 +2252,12 @@ export async function runSetup(ctx, config, args) {
       + '面板**下次启动**时生效（重启 DSH，或在「插件」页把派塔台关一次再开）。\n\n'
       + `按新配置的自检预览：\n\n${report({ ...config, ...updates })}`
   }
-  await editor.edit(entry, (current) => ({ ...current, ...updates }))
+  await editor.edit(entry, (current) => {
+    const { router, ...flat } = updates
+    const next = { ...current, ...flat }
+    if (router) next.router = { ...(current.router ?? {}), ...router }
+    return next
+  })
   return `已写入派塔台配置：\n${written}\n\n面板已按新配置重启，最新自检：\n\n${report({ ...config, ...updates })}`
 }
 
@@ -2470,12 +2521,11 @@ export function apply(ctx, rawConfig = {}) {
   // setup tool, and a profile that can persist configuration. /health reports it.
   const setup = { tool: false, editor: Boolean(ctx.get('configEditor')), skill: false }
 
-  // 随插件发一份技能：让用户的 DSH 知道怎么装、怎么自检、面板怎么用。
+  // 随插件发三份技能：装机主手册 + 模型枢纽 + 内置飞书。
   ctx.effect(() => {
     const dispose = installSkill()
-    setup.skill = fs.existsSync(path.join(
-      process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'skills', 'pi-tower', 'SKILL.md',
-    ))
+    const skillsRoot = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'skills')
+    setup.skill = BUNDLED_SKILLS.every((name) => fs.existsSync(path.join(skillsRoot, name, 'SKILL.md')))
     return dispose
   }, 'ai-panel: skill')
 
@@ -2490,7 +2540,8 @@ export function apply(ctx, rawConfig = {}) {
       name: 'ai_panel_setup',
       description: 'Check or configure the PI TOWER (派塔台) panel\'s seven CLI agents (Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code). '
         + 'mode=check (default) reports, per agent, whether it is usable, which executable and working directory the panel will actually use, where that value came from (configured or auto-discovered), and the install command when it is missing. '
-        + 'mode=apply writes paths / cwds into the panel\'s own configuration through the profile config editor; it never touches any CLI\'s own configuration files and never installs anything. '
+        + 'mode=apply writes paths / cwds / hubBaseUrl / hubAdminTokenFile into the panel\'s own configuration through the profile config editor. hubBaseUrl is the apihub gateway URL and hubAdminTokenFile is only the path to its admin-token file (never the token itself or any upstream API key). '
+        + 'It never touches any CLI\'s own configuration files and never installs anything. '
         + 'Applying configuration restarts the panel, so it is refused while an agent turn is running.',
       parameters: SETUP_PARAMETERS,
       output: textOutput,

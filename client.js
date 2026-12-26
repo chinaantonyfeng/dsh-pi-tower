@@ -2940,7 +2940,7 @@ function menuIcon(name) {
           allowed: (seat?.allowedOpenIds || []).join('\n'),
         }));
         setNotice(isTypingRepair
-          ? '扫码成功：已为机器人开通输入提示权限，正在重连飞书…'
+          ? '扫码成功：飞书应用权限已更新，正在重连飞书…'
           : '扫码成功：飞书应用已创建并保存，正在启动长连接…（状态会自动刷新）');
       }, [provisionState, provisionPurpose, seat?.appId]);
       const startQr = async (action = 'qr-start') => {
@@ -2960,6 +2960,15 @@ function menuIcon(name) {
             : 'var(--dsw-text-muted,#64748b)';
       const muted = 'var(--dsw-text-muted,#94a3b8)';
       const secondary = 'var(--dsw-text-secondary,#cbd5e1)';
+      const seatName = label(cli);
+      const isClaudeSeat = cli === 'claude';
+      // 飞书抽屉是五个席位共用的：通用提示不提某一个席位；只有当前席位的权限说明才点名自己。
+      const permissionHint = isClaudeSeat
+        ? '提示：Claude 的审批卡片需要应用开通「卡片回传交互」回调。若发消息后收不到审批按钮，请点下方「扫码补开飞书权限」并确认一次。'
+        : `提示：${seatName} 的飞书消息按直接放行执行，无需审批卡片。如果输入提示没有显示或需要补齐应用权限，可点下方「扫码补开飞书权限」并确认一次。`;
+      const permissionNote = '权限说明：飞书通道只响应白名单用户；这里的权限只影响之后的飞书回合，电脑端所选权限档位不受影响。' + (isClaudeSeat
+        ? ' Claude 的「每次审批」模式下，遇到需要审批的工具会发「允许一次 / 拒绝 / 全部允许」审批卡片给白名单用户；「全部允许」只放行当前 Claude 会话后续审批，新会话或重启派塔台后恢复逐次确认。可在上方「Claude 审批方式」切到「全部放行」不再询问。'
+        : ` 当前 ${seatName} 席位在飞书端按「直接放行」执行工具，不会弹出审批卡片，也不会等待人工点确认；该席位暂无可切换的审批方式。`);
       const field = { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 10 };
       const input = {
         background: 'var(--dsw-bg-input,rgba(127,127,127,.12))',
@@ -3046,12 +3055,19 @@ function menuIcon(name) {
               form.approvalMode === 'full'
                 ? '全部放行：飞书发来的 Claude 消息执行工具时不再询问。只对白名单用户生效，Claude 的敏感文件/发布命令拒绝清单仍保留；新开会话也不会再问。'
                 : '每次审批：需要授权时会发带「允许一次 / 拒绝 / 全部允许」的卡片；全部允许只放行当前这条 Claude 会话，新会话或重启后恢复逐次确认。'))
-          : null,
+          : h('div', { style: { marginTop: 12, padding: '12px 14px', borderRadius: 14, background: 'rgba(127,127,127,.08)', border: '1px solid rgba(127,127,127,.28)' } },
+            h('div', { style: { fontWeight: 700, fontSize: 13, color: '#93c5fd' } }, `${seatName} 飞书执行方式`),
+            h('div', { style: { fontSize: 11.5, color: muted, marginTop: 3, lineHeight: 1.65 } },
+              '这个席位采用直接放行档，飞书发来的消息执行工具时会直接继续，不会发审批卡片，因此也不会因等审批而超时。'),
+            h('div', { style: { marginTop: 8, display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: '#4ade80', padding: '4px 10px', borderRadius: 999, background: 'rgba(74,222,128,.12)', border: '1px solid rgba(74,222,128,.32)' } },
+              '直接放行 · 无需审批卡片'),
+            h('div', { style: { fontSize: 11.5, color: '#fbbf24', marginTop: 6, lineHeight: 1.65 } },
+              '只对白名单用户生效；该席位目前暂未接入逐次审批卡片，没有可切换的审批方式。')),
         (seat?.configured && seat?.enabled && !seat?.typingPermission && !(provision && isTypingRepair))
           ? h('div', { style: { marginTop: 12, padding: '13px 15px', borderRadius: 14, background: 'linear-gradient(135deg,rgba(251,191,36,.13),rgba(251,146,60,.05))', border: '1px solid rgba(251,191,36,.36)', fontSize: 12, lineHeight: 1.65, color: secondary } },
             h('div', { style: { fontWeight: 700, fontSize: 13, color: '#fbbf24' } }, '「敲键盘的小黄人」输入提示尚未开通'),
             h('div', { style: { marginTop: 3 } }, '当前飞书应用缺少「消息表情回复」权限，飞书收到你的消息时无法亮起输入提示。扫码补开权限即可，不会新建机器人，也不会更换现有会话。'),
-            h('div', { style: { marginTop: 10 } }, qrButton('扫码开通输入提示权限', 'qr-repair-typing', '一键开通')))
+            h('div', { style: { marginTop: 10 } }, qrButton('扫码补开飞书权限', 'qr-repair-typing', '一键开通')))
           : null,
         // 核心：扫码接入区。主按钮 54px 高、整行铺满；二维码放大到 220px。
         (() => {
@@ -3070,7 +3086,7 @@ function menuIcon(name) {
           }
           if (provisionState === 'succeeded') {
             return h('div', { style: { marginTop: 14, padding: '13px 15px', borderRadius: 14, background: 'rgba(74,222,128,.1)', border: '1px solid rgba(74,222,128,.38)', fontSize: 13, fontWeight: 600, color: '#4ade80', lineHeight: 1.65 } },
-              isTypingRepair ? '✓ 权限已开通：现在飞书收到消息会亮起「敲键盘的小黄人」，回复后自动消失。' : '✓ 扫码成功：飞书应用已创建并保存，正在连接机器人…');
+              isTypingRepair ? '✓ 飞书应用权限已更新：输入提示等权限生效后将自动重连。' : '✓ 扫码成功：飞书应用已创建并保存，正在连接机器人…');
           }
           if (provisionState === 'cancelled' || provisionState === 'expired' || provisionState === 'denied' || provisionState === 'error') {
             const reason = provision.error || (provisionState === 'expired' ? '二维码已过期，请重新生成。' : provisionState === 'cancelled' ? '已取消扫码。' : '扫码接入失败，请重试。');
@@ -3087,7 +3103,7 @@ function menuIcon(name) {
                 h('div', { style: { fontWeight: 700, fontSize: 15, color: '#60a5fa', lineHeight: 1.45 } },
                   provisionState === 'saving' ? (isTypingRepair ? '已确认授权，正在更新应用权限…' : '已确认授权，正在保存并连接…')
                     : provisionState === 'starting' ? (isTypingRepair ? '正在向飞书申请权限升级二维码…' : '正在向飞书申请授权二维码…')
-                      : provisionState === 'qr_ready' ? (isTypingRepair ? '请用飞书 App 扫码，为现有机器人开通输入提示权限' : '请用飞书 App 扫码创建机器人')
+                      : provisionState === 'qr_ready' ? (isTypingRepair ? '请用飞书 App 扫码，为现有机器人补开飞书权限' : '请用飞书 App 扫码创建机器人')
                         : '二维码已就绪，等待在飞书里扫码并确认授权…'),
                 provision.remainingSeconds
                   ? h('div', { style: { color: muted, marginTop: 3 } }, `二维码有效期约 ${Math.floor(provision.remainingSeconds / 60)} 分 ${provision.remainingSeconds % 60} 秒`)
@@ -3097,7 +3113,7 @@ function menuIcon(name) {
                   : null,
                 h('div', { style: { color: secondary, marginTop: 6 } },
                   isTypingRepair
-                    ? '用飞书 App 扫一扫并在手机上确认，为当前机器人补开「消息表情回复」权限；不会新建应用、不会更换机器人。确认后这里会自动重连。'
+                    ? '用飞书 App 扫一扫并在手机上确认，为当前机器人补开消息表情回复、卡片回传等应用权限；不会新建应用、不会更换机器人。确认后这里会自动重连。'
                     : '用飞书 App 扫一扫，在手机上确认创建；飞书会自动创建自建应用、开启机器人并预填权限与消息事件，确认后这里自动保存凭据并连接。'),
                 h('div', { style: { marginTop: 10 } }, h('button', { type: 'button', className: 'btn', disabled: busy, onClick: cancelQr }, '取消扫码')))));
         })(),
@@ -3133,11 +3149,11 @@ function menuIcon(name) {
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 } },
             h('button', { type: 'button', className: 'btn pri', disabled: busy, onClick: save }, busy ? '处理中…' : '保存并连接'))),
         h('div', { style: { marginTop: 12, padding: '9px 12px', borderRadius: 10, background: 'rgba(56,189,248,.10)', border: '1px solid rgba(56,189,248,.26)', fontSize: 12, color: secondary, lineHeight: 1.6 } },
-          notice || '提示：Claude 的飞书审批卡片需要应用开通「卡片回传交互」回调。若发消息后收不到审批按钮，请点下方「扫码补开审批按钮权限」并确认一次。'),
+          notice || permissionHint),
         h('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 14 } },
           h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { setNotice(''); void load(false); } }, '刷新状态'),
           seat?.configured
-            ? h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { void startQr('qr-repair-typing'); }, title: '为现有飞书应用补开输入提示和审批卡片按钮回调' }, '扫码补开审批按钮权限')
+            ? h('button', { type: 'button', className: 'btn', disabled: busy, onClick: () => { void startQr('qr-repair-typing'); }, title: '为现有飞书应用补开消息表情回复、卡片回传交互等应用权限' }, '扫码补开飞书权限')
             : null,
           h('button', { type: 'button', className: 'btn', disabled: busy || !seat?.configured, onClick: disable }, '停用'),
           h('button', { type: 'button', className: 'btn danger', disabled: busy || !seat?.configured, onClick: clear }, '清空凭据'),
@@ -3145,7 +3161,7 @@ function menuIcon(name) {
         h('div', { style: { marginTop: 12, paddingTop: 11, borderTop: '1px dashed var(--dsw-border,rgba(127,127,127,.28))', fontSize: 11.5, color: muted, lineHeight: 1.7 } },
           '已绑定的飞书会话会出现在本面板「历史」里并带「飞书」徽标；在电脑端点开同一条会话即可接着聊，用的是同一个 CLI 会话。App Secret 只保存在这台电脑上，不会回显。'),
         h('div', { style: { marginTop: 6, fontSize: 11.5, color: '#fbbf24', lineHeight: 1.7 } },
-          '权限说明：Claude 的「每次审批」模式下，遇到需要审批的工具会发「允许一次 / 拒绝 / 全部允许」审批卡片给白名单用户；「全部允许」只放行当前 Claude 会话后续审批，新会话或重启派塔台后恢复逐次确认。可在上方「Claude 审批方式」切到「全部放行」不再询问。其余四席仍按各自的放行档执行。电脑端所选权限档位不受影响。'))
+          permissionNote))
       ));
     }
 
@@ -4216,7 +4232,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v85'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v86'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,
@@ -5248,42 +5264,207 @@ function menuIcon(name) {
 
     // ---------- 模型枢纽（apihub）设置页 ----------
     const HUB_CSS = `
-.ap-hub{height:100%;max-height:100vh;min-height:0;box-sizing:border-box;overflow-y:auto;overflow-x:auto;overscroll-behavior:contain;padding:22px 26px 48px;color:inherit;font-size:13px;line-height:1.55}
-.ap-hub>div{max-width:1180px;margin-left:auto;margin-right:auto}
-.ap-hub h2{font-size:18px;margin:0 0 4px;font-weight:600}
-.ap-hub .sub{opacity:.62;font-size:12px;margin-bottom:14px}
-.ap-hub .tabs{display:flex;gap:6px;margin:14px 0 16px;flex-wrap:wrap;justify-content:center}
-.ap-hub .tab{padding:6px 14px;border-radius:8px;border:1px solid rgba(127,127,127,.28);background:transparent;color:inherit;cursor:pointer;font-size:13px}
-.ap-hub .tab.on{background:rgba(127,127,127,.18);border-color:rgba(127,127,127,.55);font-weight:600}
-.ap-hub .card{border:1px solid rgba(127,127,127,.25);border-radius:10px;padding:14px 16px;margin-bottom:12px;background:rgba(127,127,127,.05)}
+.ap-hub{--hb-ink:var(--dsw-text-primary,#e6edf3);--hb-sec:var(--dsw-text-secondary,#cbd5e1);--hb-mut:var(--dsw-text-muted,#94a3b8);--hb-line:var(--dsw-border,rgba(148,163,184,.2));--hb-blue:#60a5fa;--hb-cyan:#22d3ee;--hb-green:#34d399;--hb-amber:#fbbf24;--hb-rose:#fb7185;--hb-violet:#a78bfa;position:relative;height:100%;max-height:100vh;min-height:0;box-sizing:border-box;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0 28px 64px;color:var(--hb-ink);font-size:13px;line-height:1.55;background:radial-gradient(1100px 380px at 12% -6%,rgba(37,99,235,.15),transparent 68%),radial-gradient(820px 320px at 96% 0%,rgba(124,58,237,.11),transparent 72%);scrollbar-width:thin;scrollbar-color:rgba(148,163,184,.28) transparent}
+.ap-hub *{box-sizing:border-box}
+.hb-wrap{max-width:1240px;margin:0 auto;padding-top:22px}
+.ap-hub h1,.ap-hub h2,.ap-hub h3{margin:0;letter-spacing:-.2px}
+.ap-hub code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px}
+.ap-hub .muted{color:var(--hb-mut);font-size:12px}
 .ap-hub .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .ap-hub .grow{flex:1 1 auto}
-.ap-hub .muted{opacity:.62;font-size:12px}
-.ap-hub .btn{padding:5px 12px;border-radius:7px;border:1px solid rgba(127,127,127,.35);background:rgba(127,127,127,.1);color:inherit;cursor:pointer;font-size:12px}
-.ap-hub .btn.pri{background:#2563eb;border-color:#2563eb;color:#fff}
-.ap-hub .btn.danger{color:#dc2626;border-color:rgba(220,38,38,.4)}
+.hb-hero{position:relative;overflow:hidden;border-radius:26px;border:1px solid rgba(96,165,250,.25);padding:30px 32px 28px;background:linear-gradient(135deg,#0f1b3d 0%,#111a33 42%,#171738 100%);box-shadow:0 32px 70px -44px rgba(2,6,23,.95),inset 0 1px 0 rgba(255,255,255,.06);color:#e8f0ff}
+.hb-hero:before{content:'';position:absolute;inset:0;pointer-events:none;background-image:linear-gradient(rgba(148,163,184,.075) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,.075) 1px,transparent 1px);background-size:34px 34px;-webkit-mask-image:linear-gradient(90deg,#000 0%,transparent 72%);mask-image:linear-gradient(90deg,#000 0%,transparent 72%)}
+.hb-hero:after{content:'';position:absolute;right:-110px;top:-150px;width:430px;height:430px;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(56,189,248,.3) 0%,rgba(124,58,237,.15) 42%,transparent 68%);filter:blur(4px)}
+.hb-hero-grid{position:relative;z-index:1;display:grid;grid-template-columns:minmax(0,1.18fr) minmax(330px,.82fr);gap:32px;align-items:center}
+.hb-brandline{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:16px}
+.hb-brandmark{display:inline-flex;align-items:center;gap:8px;padding:5px 10px 5px 8px;border-radius:999px;border:1px solid rgba(125,211,252,.26);background:rgba(56,189,248,.09);color:#bae6fd;font-size:10.5px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase}
+.hb-brandmark svg{color:#67e8f9}
+.hb-live{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid rgba(148,163,184,.22);background:rgba(15,23,42,.5);color:#cbd5e1}
+.hb-live i{display:inline-block;width:6px;height:6px;border-radius:50%;background:#34d399;box-shadow:0 0 0 3px rgba(52,211,153,.15)}
+.hb-live.is-ok{color:#6ee7b7;border-color:rgba(52,211,153,.28);background:rgba(6,78,59,.26)}
+.hb-live.is-warn{color:#fcd34d;border-color:rgba(251,191,36,.3);background:rgba(120,53,15,.26)}
+.hb-live.is-warn i{background:#fbbf24;box-shadow:0 0 0 3px rgba(251,191,36,.15)}
+.hb-live.is-bad{color:#fda4af;border-color:rgba(251,113,133,.3);background:rgba(136,19,55,.26)}
+.hb-live.is-bad i{background:#fb7185;box-shadow:0 0 0 3px rgba(251,113,133,.15)}
+.hb-hero h1{font-size:35px;line-height:1.27;font-weight:760;letter-spacing:-.8px;color:#f8fbff;max-width:680px}
+.hb-hero h1 .hb-grad{background:linear-gradient(92deg,#7dd3fc 0%,#67e8f9 40%,#a5b4fc 100%);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;color:transparent}
+.hb-lead{margin:13px 0 0;max-width:640px;color:#b9c7df;font-size:13.5px;line-height:1.78}
+.hb-lead b{color:#e0f2fe;font-weight:650}
+.hb-cta{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin-top:21px}
+.ap-hub .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;border-radius:10px;border:1px solid var(--hb-line);background:rgba(148,163,184,.08);color:var(--hb-ink);cursor:pointer;font:inherit;font-size:12px;font-weight:600;line-height:1.25;white-space:nowrap;transition:background .16s,border-color .16s,transform .16s}
+.ap-hub .btn:hover:not(:disabled){background:rgba(148,163,184,.15);border-color:rgba(148,163,184,.38)}
+.ap-hub .btn.pri{background:linear-gradient(135deg,#3b82f6,#2563eb 58%,#4f46e5);border-color:transparent;color:#fff;box-shadow:0 10px 24px -12px rgba(37,99,235,.9)}
+.ap-hub .btn.pri:hover:not(:disabled){filter:brightness(1.1);background:linear-gradient(135deg,#3b82f6,#2563eb 58%,#4f46e5)}
+.ap-hub .btn.danger{color:#fb7185;border-color:rgba(251,113,133,.25);background:rgba(251,113,133,.07)}
+.ap-hub .btn.danger:hover:not(:disabled){background:rgba(251,113,133,.14);border-color:rgba(251,113,133,.4)}
+.ap-hub .btn.ghost{background:transparent;border-color:rgba(148,163,184,.2);color:var(--hb-sec)}
 .ap-hub .btn:disabled{opacity:.45;cursor:default}
-.ap-hub input[type=text],.ap-hub input[type=password],.ap-hub input[type=number],.ap-hub select,.ap-hub textarea{background:rgba(127,127,127,.1);border:1px solid rgba(127,127,127,.3);border-radius:6px;color:inherit;padding:5px 8px;font-size:12px;min-width:0}
+.hb-hero .btn:not(.pri){color:#dbeafe;border-color:rgba(148,163,184,.28);background:rgba(15,23,42,.5)}
+.hb-hero .btn:not(.pri):hover:not(:disabled){background:rgba(30,41,59,.78);border-color:rgba(125,211,252,.32)}
+.hb-hero .btn.pri{background:linear-gradient(135deg,#38bdf8,#3b82f6 55%,#6366f1);box-shadow:0 12px 28px -10px rgba(56,189,248,.7)}
+.ap-hub .btn.lg{padding:10px 17px;border-radius:13px;font-size:12.5px}
+.hb-trust{display:flex;flex-wrap:wrap;gap:7px 16px;margin-top:17px;color:#93a9c7;font-size:11px}
+.hb-trust span{display:inline-flex;align-items:center;gap:5px}
+.hb-trust svg{color:#5eead4;flex:none}
+.hb-map{position:relative;border-radius:22px;border:1px solid rgba(148,163,184,.18);padding:18px 16px 16px;background:linear-gradient(180deg,rgba(15,23,42,.72),rgba(15,23,42,.4));box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 24px 40px -30px rgba(0,0,0,.9);backdrop-filter:blur(4px)}
+.hb-map:before{content:'';position:absolute;left:50%;top:62px;bottom:50%;width:1px;background:linear-gradient(180deg,rgba(103,232,249,.6),rgba(148,163,184,.08));pointer-events:none}
+.hb-map-core{position:relative;display:flex;align-items:center;justify-content:center;gap:8px;margin:0 auto 15px;width:fit-content;padding:8px 15px 8px 11px;border-radius:13px;color:#e0f2fe;font-weight:750;font-size:13px;letter-spacing:.3px;border:1px solid rgba(103,232,249,.38);background:linear-gradient(135deg,rgba(8,145,178,.32),rgba(79,70,229,.25));box-shadow:0 0 0 5px rgba(56,189,248,.05),0 0 34px -8px rgba(56,189,248,.55)}
+.hb-map-core svg{color:#67e8f9}
+.hb-map-grid{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+.hb-map-node{position:relative;display:flex;flex-direction:column;align-items:center;gap:5px;padding:10px 5px 9px;border-radius:14px;border:1px solid rgba(148,163,184,.14);background:rgba(15,23,42,.55);min-width:0;transition:border-color .18s,background .18s}
+.hb-map-node:hover{background:rgba(30,41,59,.65);border-color:rgba(148,163,184,.28)}
+.hb-map-name{font-size:10.5px;line-height:1.2;color:#cbdcf1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.hb-map-dot{position:absolute;right:8px;top:8px;width:5px;height:5px;border-radius:50%;background:#34d399;box-shadow:0 0 0 2px rgba(52,211,153,.18)}
+.hb-map-dot.off{background:#64748b;box-shadow:none}
+.hb-seat-logo{flex:0 0 auto;display:inline-grid;place-items:center;border-radius:10px;border:1px solid rgba(var(--hb-rgb,148,163,184),.34);background:linear-gradient(145deg,rgba(var(--hb-rgb,148,163,184),.25),rgba(var(--hb-rgb,148,163,184),.06));box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.hb-seat-logo img{display:block;object-fit:contain;pointer-events:none}
+.hb-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:13px;margin:15px 0}
+.hb-metric{position:relative;display:flex;align-items:flex-start;gap:11px;min-width:0;padding:15px 15px 14px;border-radius:18px;border:1px solid var(--hb-line);background:linear-gradient(180deg,rgba(148,163,184,.085),rgba(148,163,184,.035));box-shadow:inset 0 1px 0 rgba(255,255,255,.035),0 16px 34px -30px rgba(0,0,0,.8);overflow:hidden}
+.hb-metric:after{content:'';position:absolute;right:-27px;top:-30px;width:105px;height:105px;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(var(--hb-rgb,96,165,250),.26),transparent 68%)}
+.hb-metric-ico{flex:0 0 auto;display:grid;place-items:center;width:38px;height:38px;border-radius:12px;color:rgb(var(--hb-rgb,96,165,250));border:1px solid rgba(var(--hb-rgb,96,165,250),.23);background:rgba(var(--hb-rgb,96,165,250),.12)}
+.hb-metric-body{min-width:0;flex:1 1 auto}
+.hb-metric-k{font-size:11px;font-weight:650;color:var(--hb-mut);letter-spacing:.35px}
+.hb-metric-v{margin-top:2px;font-size:25px;font-weight:760;line-height:1.2;color:var(--hb-ink);letter-spacing:-.6px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.hb-metric-v small{margin-left:3px;font-size:12px;font-weight:600;color:var(--hb-mut);letter-spacing:0}
+.hb-metric-s{margin-top:3px;font-size:10.5px;color:var(--hb-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hb-metric-s b{font-weight:650;color:var(--hb-sec)}
+.hb-tabs{display:flex;gap:4px;padding:5px;margin:0 0 17px;width:fit-content;max-width:100%;border-radius:15px;border:1px solid var(--hb-line);background:rgba(148,163,184,.055);overflow-x:auto}
+.hb-tab{display:inline-flex;align-items:center;gap:7px;padding:9px 15px;border-radius:11px;border:1px solid transparent;background:transparent;color:var(--hb-sec);cursor:pointer;font:inherit;font-size:12.5px;font-weight:600;white-space:nowrap;transition:background .16s,color .16s}
+.hb-tab svg{opacity:.8}
+.hb-tab:hover{background:rgba(148,163,184,.1);color:var(--hb-ink)}
+.hb-tab.is-on{background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;box-shadow:0 8px 20px -11px rgba(37,99,235,.9)}
+.hb-tab.is-on svg{opacity:1}
+.hb-tab-n{display:inline-grid;place-items:center;min-width:19px;height:19px;padding:0 5px;border-radius:999px;font-size:10px;line-height:1;font-weight:700;background:rgba(148,163,184,.14);color:var(--hb-sec)}
+.hb-tab.is-on .hb-tab-n{background:rgba(255,255,255,.2);color:#fff}
+.ap-hub .card,.hb-panel{position:relative;border:1px solid var(--hb-line);border-radius:19px;padding:18px 20px;margin-bottom:14px;background:linear-gradient(180deg,rgba(148,163,184,.072),rgba(148,163,184,.03));box-shadow:inset 0 1px 0 rgba(255,255,255,.025)}
+.hb-panel-head{display:flex;align-items:center;gap:11px;flex-wrap:wrap;margin-bottom:15px}
+.hb-panel-head>.grow{flex:1 1 220px;min-width:0}
+.hb-panel-ico{display:grid;place-items:center;width:36px;height:36px;border-radius:11px;flex:none;color:#93c5fd;border:1px solid rgba(96,165,250,.24);background:rgba(59,130,246,.13)}
+.hb-panel-title{font-size:15px;font-weight:720;letter-spacing:-.1px}
+.hb-panel-sub{margin-top:2px;color:var(--hb-mut);font-size:11.5px}
+.hb-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:999px;border:1px solid rgba(148,163,184,.2);background:rgba(148,163,184,.08);color:var(--hb-sec);font-size:10.5px;font-weight:600;line-height:1.2;white-space:nowrap}
+.hb-pill.ok{color:#6ee7b7;border-color:rgba(52,211,153,.24);background:rgba(16,185,129,.1)}
+.hb-pill.warn{color:#fcd34d;border-color:rgba(251,191,36,.24);background:rgba(245,158,11,.1)}
+.hb-pill.bad{color:#fda4af;border-color:rgba(251,113,133,.24);background:rgba(244,63,94,.1)}
+.hb-pill.blue{color:#93c5fd;border-color:rgba(96,165,250,.25);background:rgba(59,130,246,.1)}
+.hb-pill.violet{color:#c4b5fd;border-color:rgba(167,139,250,.25);background:rgba(139,92,246,.1)}
+.hb-dot{width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block}
+.hb-usage-stack{height:13px;display:flex;gap:3px;padding:2px;border-radius:999px;background:rgba(15,23,42,.4);border:1px solid rgba(148,163,184,.12);overflow:hidden}
+.hb-usage-seg{min-width:3px;height:100%;border-radius:999px;transition:width .4s ease;box-shadow:0 0 12px -2px currentColor}
+.hb-usage-legend{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:11px}
+.hb-legend-it{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--hb-mut)}
+.hb-legend-it b{color:var(--hb-sec);font-weight:600}
+.hb-legend-it i{width:7px;height:7px;border-radius:2px;display:inline-block}
+.hb-usage-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px}
+.hb-usage-card{position:relative;overflow:hidden;min-width:0;padding:16px 16px 13px;border-radius:18px;border:1px solid rgba(var(--hb-rgb,96,165,250),.2);background:linear-gradient(155deg,rgba(var(--hb-rgb,96,165,250),.10),rgba(148,163,184,.035) 48%);transition:transform .18s,border-color .18s,box-shadow .18s}
+.hb-usage-card:hover{transform:translateY(-2px);border-color:rgba(var(--hb-rgb,96,165,250),.36);box-shadow:0 20px 36px -28px rgba(0,0,0,.9)}
+.hb-usage-card:before{content:'';position:absolute;right:-42px;top:-48px;width:150px;height:150px;border-radius:50%;pointer-events:none;background:radial-gradient(circle,rgba(var(--hb-rgb,96,165,250),.18),transparent 68%)}
+.hb-usage-head{position:relative;display:flex;align-items:center;gap:10px;min-width:0}
+.hb-usage-name{font-size:13.5px;font-weight:720;color:var(--hb-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hb-usage-agent{margin-top:1px;font-size:10.5px;color:var(--hb-mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hb-usage-state{margin-left:auto;flex:none}
+.hb-usage-main{position:relative;display:flex;align-items:flex-end;justify-content:space-between;gap:8px;margin-top:15px;flex-wrap:wrap}
+.hb-usage-big{font-size:27px;line-height:1.1;font-weight:760;letter-spacing:-.7px;color:var(--hb-ink);font-variant-numeric:tabular-nums}
+.hb-usage-unit{margin-left:5px;font-size:11px;color:var(--hb-mut)}
+.hb-usage-tokens{text-align:right;font-size:13px;line-height:1.25;font-weight:680;color:rgba(var(--hb-rgb,96,165,250),.95);font-variant-numeric:tabular-nums}
+.hb-usage-tokens small{display:block;font-size:9.5px;color:var(--hb-mut);font-weight:500;letter-spacing:.5px;text-transform:uppercase}
+.hb-usage-bar{position:relative;height:5px;margin-top:11px;border-radius:99px;background:rgba(148,163,184,.13);overflow:hidden}
+.hb-usage-bar>span{display:block;height:100%;min-width:0;border-radius:999px;background:rgb(var(--hb-rgb,96,165,250));box-shadow:0 0 12px rgba(var(--hb-rgb,96,165,250),.55)}
+.hb-usage-foot{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:5px 11px;margin-top:11px;font-size:10.5px;color:var(--hb-mut);line-height:1.4}
+.hb-usage-foot b{color:var(--hb-sec);font-weight:600}
+.hb-usage-foot .is-good{color:#6ee7b7}
+.hb-usage-foot .is-warn{color:#fcd34d}
+.hb-usage-foot .is-bad{color:#fda4af}
+.hb-usage-meta{position:relative;display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:9px;padding-top:9px;border-top:1px dashed rgba(148,163,184,.16);font-size:10px;color:var(--hb-mut)}
+.hb-usage-meta span{display:inline-flex;align-items:center;gap:4px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hb-direct{display:flex;align-items:center;gap:11px;flex-wrap:wrap;margin-top:13px;padding:11px 14px;border-radius:15px;border:1px dashed rgba(34,211,238,.24);background:rgba(6,182,212,.055);color:var(--hb-mut);font-size:11.5px}
+.hb-direct b{color:var(--hb-ink);font-weight:650}
+.hb-footnote{margin-top:11px;font-size:10.5px;color:var(--hb-mut);line-height:1.65}
+.hb-alert{display:flex;gap:10px;align-items:flex-start;padding:11px 13px;border-radius:13px;margin-bottom:12px;font-size:12px;line-height:1.6;border:1px solid}
+.hb-alert.is-err{color:#fecdd3;border-color:rgba(251,113,133,.28);background:rgba(136,19,55,.24)}
+.hb-alert.is-ok{color:#a7f3d0;border-color:rgba(52,211,153,.25);background:rgba(6,78,59,.26)}
+.hb-alert.is-warn{color:#fde68a;border-color:rgba(251,191,36,.25);background:rgba(120,53,15,.22)}
+.hb-alert b{font-weight:700}
+.hb-alert-ico{flex:none;margin-top:1px}
+.ap-hub .err{padding:11px 13px;border-radius:13px;background:rgba(136,19,55,.24);border:1px solid rgba(251,113,133,.3);color:#fecdd3;margin-bottom:12px;white-space:pre-wrap;font-size:12px}
+.ap-hub .ok{padding:11px 13px;border-radius:13px;background:rgba(6,78,59,.26);border:1px solid rgba(52,211,153,.28);color:#a7f3d0;margin-bottom:12px;white-space:pre-wrap;font-size:12px}
+.hb-loader{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;min-height:56vh;padding:26px;text-align:center}
+.hb-orbit-load{position:relative;width:58px;height:58px;border-radius:50%;display:grid;place-items:center;color:#93c5fd;border:1px solid rgba(96,165,250,.28);background:rgba(59,130,246,.1)}
+.hb-orbit-load:before{content:'';position:absolute;inset:-7px;border-radius:50%;border:2px solid transparent;border-top-color:#60a5fa;border-right-color:rgba(96,165,250,.28);animation:hbspin 1.2s linear infinite}
+@keyframes hbspin{to{transform:rotate(360deg)}}
+.hb-loader-title{font-size:16px;font-weight:720;color:var(--hb-ink)}
+.hb-loader-sub{max-width:440px;font-size:12px;color:var(--hb-mut);line-height:1.7}
+.hb-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;padding:30px 16px;text-align:center;border-radius:14px;border:1px dashed rgba(148,163,184,.24);background:rgba(148,163,184,.035)}
+.hb-empty-ico{display:grid;place-items:center;width:44px;height:44px;border-radius:14px;color:var(--hb-mut);border:1px solid rgba(148,163,184,.22);background:rgba(148,163,184,.08);margin-bottom:3px}
+.hb-empty b{font-size:13px;color:var(--hb-sec)}
+.hb-empty span{font-size:11.5px;color:var(--hb-mut);max-width:360px;line-height:1.6}
+.hb-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:11px}
+.hb-toolbar-note{font-size:11.5px;color:var(--hb-mut);display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.hb-table-wrap{border:1px solid var(--hb-line);border-radius:16px;overflow-x:auto;background:rgba(15,23,42,.12)}
+.ap-hub table{width:100%;border-collapse:collapse;font-size:12px}
+.ap-hub th,.ap-hub td{text-align:left;padding:10px 11px;border-bottom:1px solid rgba(148,163,184,.12);vertical-align:middle}
+.ap-hub th{padding-top:9px;padding-bottom:9px;color:var(--hb-mut);font-weight:600;font-size:10.5px;letter-spacing:.4px;background:rgba(148,163,184,.055);white-space:nowrap}
+.ap-hub tbody tr{transition:background .14s}
+.ap-hub tbody tr:hover{background:rgba(148,163,184,.055)}
+.ap-hub tbody tr:last-child td{border-bottom:none}
+.hb-cell-main{display:flex;align-items:center;gap:10px;min-width:0}
+.hb-cell-ico{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;border:1px solid rgba(var(--hb-rgb,96,165,250),.22);background:rgba(var(--hb-rgb,96,165,250),.11);color:rgb(var(--hb-rgb,96,165,250))}
+.hb-cell-name{font-weight:650;color:var(--hb-ink);line-height:1.35}
+.hb-cell-note{font-size:10.5px;color:var(--hb-mut);margin-top:1px;line-height:1.45}
+.hb-cell-code code{display:inline-block;padding:3px 7px;border-radius:7px;background:rgba(148,163,184,.09);color:var(--hb-sec);max-width:290px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
+.hb-row-actions{display:flex;gap:6px;justify-content:flex-end}
+.ap-hub .tag{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;background:rgba(148,163,184,.12);border:1px solid rgba(148,163,184,.12);font-size:10.5px;font-weight:600;color:var(--hb-sec);margin-right:4px;white-space:nowrap}
+.ap-hub .tag.ok{background:rgba(16,185,129,.13);border-color:rgba(52,211,153,.2);color:#34d399}
+.ap-hub .tag.warn{background:rgba(245,158,11,.12);border-color:rgba(251,191,36,.2);color:#f59e0b}
+.ap-hub .tag.bad{background:rgba(244,63,94,.12);border-color:rgba(251,113,133,.2);color:#fb7185}
+.ap-hub input[type=text],.ap-hub input[type=password],.ap-hub input[type=number],.ap-hub select,.ap-hub textarea{background:rgba(148,163,184,.08);border:1px solid rgba(148,163,184,.25);border-radius:9px;color:var(--hb-ink);padding:7px 9px;font:inherit;font-size:12px;min-width:0;outline:none;transition:border-color .15s,box-shadow .15s}
+.ap-hub input:focus,.ap-hub select:focus,.ap-hub textarea:focus{border-color:rgba(96,165,250,.7);box-shadow:0 0 0 3px rgba(59,130,246,.15)}
 .ap-hub select{background:#151b23;color:#e2e8f0;color-scheme:dark;cursor:pointer}
 .ap-hub select option{background-color:#151b23;color:#e2e8f0}
 .ap-hub select option:checked{background-color:#1e3a5f;color:#ffffff}
 .ap-hub select option:disabled{color:#64748b}
-.ap-hub input[type=text],.ap-hub input[type=password]{min-width:190px}
-.ap-hub label.fld{display:flex;flex-direction:column;gap:3px;font-size:12px;opacity:.85}
-.ap-hub table{width:100%;border-collapse:collapse;font-size:12px}
-.ap-hub th,.ap-hub td{text-align:left;padding:6px 8px;border-bottom:1px solid rgba(127,127,127,.18);vertical-align:top}
-.ap-hub th{opacity:.6;font-weight:500}
-.ap-hub .tag{display:inline-block;padding:1px 7px;border-radius:10px;background:rgba(127,127,127,.16);font-size:11px;margin-right:4px}
-.ap-hub .tag.ok{background:rgba(22,163,74,.18);color:#16a34a}
-.ap-hub .tag.warn{background:rgba(217,119,6,.18);color:#d97706}
-.ap-hub .tag.bad{background:rgba(220,38,38,.16);color:#dc2626}
-.ap-hub .err{padding:8px 12px;border-radius:8px;background:rgba(220,38,38,.12);border:1px solid rgba(220,38,38,.35);color:#dc2626;margin-bottom:10px;white-space:pre-wrap}
-.ap-hub .ok{padding:8px 12px;border-radius:8px;background:rgba(22,163,74,.12);border:1px solid rgba(22,163,74,.35);color:#16a34a;margin-bottom:10px;white-space:pre-wrap}
-.ap-hub .seat{border:1px solid rgba(127,127,127,.22);border-radius:9px;padding:10px 12px;margin-bottom:9px}
-.ap-hub .seat.direct{border-style:dashed;opacity:.9}
+.ap-hub input[type=text],.ap-hub input[type=password]{min-width:180px}
+.ap-hub label.fld{display:flex;flex-direction:column;gap:4px;font-size:11.5px;color:var(--hb-mut);font-weight:600}
+.hb-form{border:1px solid rgba(96,165,250,.28);background:linear-gradient(160deg,rgba(59,130,246,.105),rgba(148,163,184,.035));border-radius:18px;padding:17px;margin-bottom:13px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.hb-form-head{display:flex;align-items:center;gap:8px;margin-bottom:12px;color:#93c5fd;font-weight:700;font-size:12.5px}
+.ap-hub input[type=checkbox]{accent-color:#3b82f6;cursor:pointer}
+.hb-seat{border:1px solid var(--hb-line);border-radius:18px;padding:15px 16px;margin-bottom:12px;background:linear-gradient(165deg,rgba(var(--hb-rgb,96,165,250),.09),rgba(148,163,184,.03) 48%);transition:border-color .18s}
+.hb-seat:hover{border-color:rgba(var(--hb-rgb,96,165,250),.32)}
+.hb-seat.direct{border-style:dashed;background:rgba(148,163,184,.035)}
+.hb-seat-head{display:flex;align-items:center;gap:11px;flex-wrap:wrap;min-width:0}
+.hb-seat-title{font-size:14px;font-weight:720;color:var(--hb-ink)}
+.hb-seat-desc{font-size:10.5px;color:var(--hb-mut);margin-top:2px}
+.hb-seat-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-left:auto}
+.hb-model-grid{display:flex;flex-wrap:wrap;gap:7px;margin:13px 0 12px}
+.hb-chk{display:inline-flex;align-items:center;gap:6px;padding:5px 9px;border-radius:9px;border:1px solid rgba(148,163,184,.17);background:rgba(148,163,184,.045);font-size:11px;color:var(--hb-mut);cursor:pointer;transition:all .14s;user-select:none}
+.hb-chk:hover{border-color:rgba(96,165,250,.32);color:var(--hb-sec)}
+.hb-chk.is-on{color:#dbeafe;border-color:rgba(96,165,250,.4);background:rgba(59,130,246,.15);font-weight:600}
+.hb-chk svg{opacity:.65}
+.hb-chk.is-on svg{color:#93c5fd;opacity:1}
+.hb-seat-foot{display:flex;align-items:flex-end;gap:11px;flex-wrap:wrap;padding-top:12px;border-top:1px dashed rgba(148,163,184,.16)}
+.hb-sync-hero{display:flex;align-items:center;gap:15px;flex-wrap:wrap}
+.hb-sync-ico{display:grid;place-items:center;flex:none;width:48px;height:48px;border-radius:15px;color:#e0f2fe;border:1px solid rgba(103,232,249,.32);background:linear-gradient(145deg,rgba(8,145,178,.35),rgba(79,70,229,.28));box-shadow:0 0 28px -10px rgba(56,189,248,.55)}
+.hb-sync-title{font-size:15px;font-weight:720;color:var(--hb-ink)}
+.hb-sync-sub{font-size:11.5px;color:var(--hb-mut);margin-top:3px;line-height:1.65;max-width:740px}
+.hb-report{margin-top:14px;padding:13px 14px;border-radius:14px;border:1px solid rgba(52,211,153,.18);background:rgba(6,78,59,.14)}
+.hb-report-title{font-size:11px;font-weight:700;color:#6ee7b7;letter-spacing:.3px;margin-bottom:7px}
+.hb-report-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 18px;font-size:11px;color:var(--hb-sec)}
+.hb-report-row{display:flex;align-items:center;gap:5px;min-width:0}
+.hb-report-row .ok{color:#6ee7b7}
+.hb-report-row .fail{color:#fda4af}
+.hb-status-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:6px;font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums}
+.hb-status-pill.ok{color:#6ee7b7;background:rgba(16,185,129,.13);border:1px solid rgba(52,211,153,.2)}
+.hb-status-pill.bad{color:#fda4af;background:rgba(244,63,94,.12);border:1px solid rgba(251,113,133,.2)}
+.hb-status-pill.mid{color:#fcd34d;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.2)}
+.hb-recent-time{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10.5px;color:var(--hb-mut);white-space:nowrap}
+.hb-recent-seat{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600;color:var(--hb-sec)}
+.ap-hub .seat{border:1px solid var(--hb-line);border-radius:18px;padding:15px 16px;margin-bottom:12px;background:linear-gradient(180deg,rgba(148,163,184,.07),rgba(148,163,184,.03))}
+.ap-hub .seat.direct{border-style:dashed;background:rgba(148,163,184,.035)}
 .ap-hub .checks{display:flex;flex-wrap:wrap;gap:6px 12px;margin:8px 0}
 .ap-hub .chk{display:flex;gap:4px;align-items:center;font-size:12px;cursor:pointer}
-.ap-hub code{font-family:ui-monospace,Consolas,monospace;font-size:11px;opacity:.8}
+.ap-hub .grp-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@media (max-width:1060px){.hb-hero-grid{grid-template-columns:1fr;gap:22px}.hb-map{max-width:480px}.hb-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.hb-usage-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:680px){.ap-hub{padding:0 16px 48px}.hb-hero{padding:22px 20px;border-radius:20px}.hb-hero h1{font-size:27px}.hb-metrics,.hb-usage-grid,.hb-report-grid{grid-template-columns:1fr}.hb-tabs{width:100%}.hb-seat-badges{margin-left:0}}
 `;
 
     async function hubCall(action, body) {
@@ -5310,50 +5491,160 @@ function menuIcon(name) {
       return h('label', { className: 'fld' }, h('span', null, label), children);
     }
 
+    const HUB_SEAT_ORDER = ['claude', 'codex', 'hermes', 'pi', 'openclaw', 'opencode'];
+    const HUB_SEAT_META = {
+      claude: { name: 'Claude Code', role: '推理与长上下文编程', rgb: '245,158,11' },
+      codex: { name: 'Codex', role: '工程实现与命令执行', rgb: '56,189,248' },
+      hermes: { name: 'Hermes', role: '多模型通用智能体', rgb: '167,139,250' },
+      pi: { name: 'Pi', role: '轻快改码与日常问答', rgb: '52,211,153' },
+      openclaw: { name: 'OpenClaw', role: '开源个人智能体', rgb: '251,113,133' },
+      opencode: { name: 'OpenCode', role: '开源终端编程助手', rgb: '129,140,248' },
+      mcode: { name: 'MiniMax Code', role: 'MiniMax 官方直连', rgb: '34,211,238' },
+    };
+
+    const HUB_ICO_PATHS = {
+      overview: ['M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z'],
+      server: ['M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01M12 7h5M12 17h5'],
+      cube: ['M12 3 4 7.5v9L12 21l8-4.5v-9L12 3zM4 7.5l8 4.5 8-4.5M12 12v9'],
+      users: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75'],
+      sync: ['M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4'],
+      activity: ['M22 12h-4l-3 8-6-16-3 8H2'],
+      spark: ['m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3zM19 17l.7 1.8L21.5 20l-1.8.7L19 22.5l-.7-1.8L16.5 20l1.8-.7L19 17z'],
+      bolt: ['m13 2-9 12h7l-1 8 9-12h-7l1-8z'],
+      shield: ['M12 3 4 6v6c0 4.5 3.4 7.8 8 9 4.6-1.2 8-4.5 8-9V6l-8-3zM9 12l2 2 4-4'],
+      key: ['M15 7a4 4 0 1 1-3.65 5.62L9 15H7v2H5v2H2v-3l7.38-7.38A4 4 0 0 1 15 7zM16.5 7.5h.01'],
+      clock: ['M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 6v6l4 2'],
+      plus: ['M12 5v14M5 12h14'],
+      edit: ['M12 20h9M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z'],
+      trash: ['M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v5M14 11v5'],
+      'check-circle': ['M22 11.1V12a10 10 0 1 1-5.93-9.14M22 4 12 14l-3-3'],
+      check: ['M20 6 9 17l-5-5'],
+      alert: ['M12 3 2 21h20L12 3zM12 9v5M12 17.5h.01'],
+      refresh: ['M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6'],
+      sliders: ['M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6'],
+      'arrow-right': ['M5 12h14M13 6l6 6-6 6'],
+      layers: ['m12 2 9 5-9 5-9-5 9-5zM3 12l9 5 9-5M3 17l9 5 9-5'],
+    };
+
+    function HubIco({ name, size = 18, strokeWidth = 1.8 }) {
+      if (name === 'hub') return h(HubIcon, { size });
+      const paths = HUB_ICO_PATHS[name] ?? HUB_ICO_PATHS.spark;
+      return h('svg', { viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': true, focusable: false, style: { display: 'block', flex: 'none', pointerEvents: 'none' } },
+        h('g', { fill: 'none', stroke: 'currentColor', strokeWidth, strokeLinecap: 'round', strokeLinejoin: 'round' },
+          paths.map((d, i) => h('path', { key: i, d }))));
+    }
+
+    function HubSeatLogo({ cli, size = 16 }) {
+      const meta = HUB_SEAT_META[cli] ?? { rgb: '148,163,184' };
+      const box = size + 12;
+      return h('span', { className: 'hb-seat-logo', 'aria-hidden': true, style: { '--hb-rgb': meta.rgb, width: box, height: box, borderRadius: size >= 22 ? 11 : 9 } },
+        h('img', { src: `/dsh-ai-panel/icon?cli=${encodeURIComponent(cli)}`, alt: '', width: size, height: size, draggable: false, onError: (e) => { e.currentTarget.style.visibility = 'hidden'; } }));
+    }
+
+    function hubCompact(n) {
+      const v = Number(n);
+      if (!Number.isFinite(v)) return '—';
+      const a = Math.abs(v);
+      if (a >= 1e9) return `${Number((v / 1e9).toFixed(1))}B`;
+      if (a >= 1e6) return `${Number((v / 1e6).toFixed(1))}M`;
+      if (a >= 1e4) return `${Number((v / 1e3).toFixed(1))}K`;
+      return Math.round(v).toLocaleString('en-US');
+    }
+
+    function hubPct(v) {
+      const n = Number(v);
+      if (v === null || v === undefined || !Number.isFinite(n)) return '—';
+      return `${Number(n.toFixed(1))}%`;
+    }
+
+    function hubLatency(ms) {
+      if (ms === null || ms === undefined || ms === '') return '—';
+      const n = Number(ms);
+      if (!Number.isFinite(n) || n < 0) return '—';
+      if (n >= 1000) return `${Number((n / 1000).toFixed(1))}s`;
+      return `${Math.round(n)}ms`;
+    }
+
+    function hubShortTime(ts) {
+      const raw = String(ts ?? '');
+      const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+      return m ? `${m[2]}-${m[3]} ${m[4]}:${m[5]}` : raw.slice(0, 16);
+    }
+
+    function hubProtocolRgb(protocol) {
+      const p = String(protocol ?? '').toLowerCase();
+      if (p.includes('anthropic')) return '245,158,11';
+      if (p.includes('responses')) return '167,139,250';
+      if (p.includes('gemini')) return '52,211,153';
+      if (p.includes('openai')) return '96,165,250';
+      return '148,163,184';
+    }
+
+    function hubMetaForAgent(agentName) {
+      const raw = String(agentName ?? '');
+      const key = raw.startsWith('win-') ? raw.slice(4) : raw;
+      return HUB_SEAT_META[key] ? { key, ...HUB_SEAT_META[key] } : null;
+    }
+
     function HubSeatEditor({ seat, models, effortChoices, onSaved }) {
       const names = React.useMemo(() => [...new Set(models.filter((m) => m.enabled).map((m) => m.display_name || m.model_id).filter(Boolean))], [models]);
       const [allowed, setAllowed] = React.useState(seat.allowed ?? []);
       const [def, setDef] = React.useState(seat.defaultModel ?? '');
       const [effort, setEffort] = React.useState(seat.effort ?? '');
-      const [msg, setMsg] = React.useState('');
+      const [msg, setMsg] = React.useState(null);
       const [busy, setBusy] = React.useState(false);
       React.useEffect(() => { setAllowed(seat.allowed ?? []); setDef(seat.defaultModel ?? ''); setEffort(seat.effort ?? ''); }, [seat.key, seat.syncedAt]);
       const effortInfo = effortChoices?.[seat.key]?.[def] ?? { options: [], source: 'cli' };
       const effortOptions = effortInfo.options ?? [];
+      const meta = HUB_SEAT_META[seat.key] ?? { name: seat.label || seat.key, role: '', rgb: '148,163,184' };
       const toggle = (name, on) => {
         const next = on ? [...new Set([...allowed, name])] : allowed.filter((x) => x !== name);
         setAllowed(next);
         if (on && !def) setDef(name);
         if (!on && def === name) setDef(next[0] ?? '');
+        setMsg(null);
       };
       const save = async () => {
-        setBusy(true); setMsg('');
-        try { await hubCall('assign', { seat: seat.key, allowed, defaultModel: def, effort }); setMsg('已保存（点「应用并同步」后生效）'); onSaved?.(); }
-        catch (e) { setMsg(`失败：${e.message}`); } finally { setBusy(false); }
+        setBusy(true); setMsg(null);
+        try {
+          await hubCall('assign', { seat: seat.key, allowed, defaultModel: def, effort });
+          await onSaved?.();
+          setMsg({ ok: true, text: '已保存，点「应用并同步六席」后生效' });
+        } catch (e) { setMsg({ ok: false, text: `保存失败：${e.message}` }); } finally { setBusy(false); }
       };
-      return h('div', { className: 'seat' },
-        h('div', { className: 'row' },
-          h('b', null, seat.label), h('span', { className: 'tag' }, seat.protocol),
-          seat.hasToken ? h('span', { className: 'tag ok' }, `令牌 …${seat.tokenTail}`) : h('span', { className: 'tag warn' }, '尚未发令牌'),
-          h('span', { className: 'muted grow' }, seat.agent ? `agent: ${seat.agent}` : ''),
-          h('span', { className: 'muted' }, msg)),
-        h('div', { className: 'checks' }, names.map((name) => h('label', { key: name, className: 'chk' },
-          h('input', { type: 'checkbox', checked: allowed.includes(name), onChange: (e) => toggle(name, e.target.checked) }),
-          h('span', null, name)))),
-        h('div', { className: 'row' },
-          h(HubField, { label: '默认模型' }, h('select', { value: def, onChange: (e) => {
+      return h('div', { className: 'hb-seat', style: { '--hb-rgb': meta.rgb } },
+        h('div', { className: 'hb-seat-head' },
+          h(HubSeatLogo, { cli: seat.key, size: 20 }),
+          h('div', { style: { minWidth: 0 } },
+            h('div', { className: 'hb-seat-title' }, meta.name),
+            h('div', { className: 'hb-seat-desc' }, `${meta.role} · ${seat.agent || `win-${seat.key}`}`)),
+          h('div', { className: 'hb-seat-badges' },
+            h('span', { className: 'hb-pill violet', title: '接入协议' }, seat.protocol || '—'),
+            seat.hasToken
+              ? h('span', { className: 'hb-pill ok', title: 'apihub 仅保存此令牌，界面只显示末段' }, h('i', { className: 'hb-dot' }), `令牌就绪 …${seat.tokenTail || ''}`)
+              : h('span', { className: 'hb-pill warn' }, h('i', { className: 'hb-dot' }), '尚未分配令牌'))),
+        h('div', { className: 'hb-model-grid' },
+          names.map((name) => {
+            const on = allowed.includes(name);
+            return h('label', { key: name, className: `hb-chk${on ? ' is-on' : ''}`, title: name },
+              h('input', { type: 'checkbox', checked: on, onChange: (e) => toggle(name, e.target.checked) }),
+              h(HubIco, { name: 'cube', size: 13 }),
+              h('span', { style: { maxWidth: 230, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name));
+          })),
+        h('div', { className: 'hb-seat-foot' },
+          h(HubField, { label: '默认模型' }, h('select', { style: { minWidth: 220, maxWidth: 320 }, value: def, onChange: (e) => {
             const next = e.target.value;
-            setDef(next);
+            setDef(next); setMsg(null);
             const nextOpts = effortChoices?.[seat.key]?.[next]?.options ?? [];
             if (effort && !nextOpts.includes(effort)) setEffort('');
           } },
-            h('option', { value: '' }, '— 请选择 —'),
+            h('option', { value: '' }, '— 请选择默认模型 —'),
             allowed.map((n) => h('option', { key: n, value: n }, n)))),
-          h(HubField, { label: '思维档位（可选）' }, h('select', {
+          h(HubField, { label: `思维档位${effortInfo.source === 'model' ? ' · 来自模型元数据' : ' · 按本席 CLI 支持'}` }, h('select', {
             value: effort,
-            style: { width: 150, minWidth: 0 },
+            style: { width: 184, minWidth: 0 },
             title: effortInfo.source === 'model' ? '选项来自该模型声明的档位（已按本席位 CLI 支持的档位过滤）' : '该模型没有可读的档位元数据，显示本席位 CLI 支持的档位',
-            onChange: (e) => setEffort(e.target.value),
+            onChange: (e) => { setEffort(e.target.value); setMsg(null); },
           },
             h('option', { value: '' }, '默认（跟随 CLI 配置）'),
             effortOptions.map((lv) => h('option', { key: lv, value: lv }, lv)),
@@ -5361,12 +5652,14 @@ function menuIcon(name) {
               ? h('option', { key: '__legacy', value: effort }, `${effort}（已保存，不在可选档位）`)
               : null)),
           h('div', { className: 'grow' }),
-          h('button', { className: 'btn', disabled: busy || !allowed.length || !def, onClick: save }, busy ? '保存中…' : '保存分配')));
+          msg ? h('span', { style: { fontSize: 11, color: msg.ok ? '#6ee7b7' : '#fda4af', flex: '1 1 180px', textAlign: 'right' } }, msg.text) : null,
+          h('button', { type: 'button', className: 'btn pri', disabled: busy || !allowed.length || !def, onClick: save },
+            h(HubIco, { name: 'check', size: 14 }), busy ? '保存中…' : '保存分配')));
     }
 
     function HubPanel() {
       const [snap, setSnap] = React.useState(null);
-      const [tab, setTab] = React.useState('channels');
+      const [tab, setTab] = React.useState('overview');
       const [loading, setLoading] = React.useState(true);
       const [error, setError] = React.useState('');
       const [notice, setNotice] = React.useState('');
@@ -5375,30 +5668,31 @@ function menuIcon(name) {
       const [mdDraft, setMdDraft] = React.useState(null);
       const [applyReport, setApplyReport] = React.useState(null);
 
-      const load = React.useCallback(async () => {
-        setLoading(true);
+      const load = React.useCallback(async (opts = {}) => {
+        const quiet = opts === true || opts?.quiet === true;
+        if (!quiet) setLoading(true);
         try { const j = await hubCall(''); setSnap(j); setError(''); }
         catch (e) { setError(String(e?.message ?? e)); }
-        finally { setLoading(false); }
+        finally { if (!quiet) setLoading(false); }
       }, []);
-      React.useEffect(() => { load(); }, [load]);
+      React.useEffect(() => {
+        load();
+        const timer = setInterval(() => { if (!document.hidden) load({ quiet: true }); }, 8000);
+        const onVisible = () => { if (!document.hidden) load({ quiet: true }); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => { clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); };
+      }, [load]);
 
       const act = async (action, body, okMsg) => {
         setBusy(true); setError(''); setNotice('');
         try {
           const r = await hubCall(action, body);
           if (okMsg) setNotice(okMsg);
-          await load();
+          await load({ quiet: true });
           return r;
         } catch (e) { setError(String(e?.message ?? e)); return null; }
         finally { setBusy(false); }
       };
-
-      if (loading && !snap) return h('div', { className: 'ap-hub' }, h('style', null, HUB_CSS), h('div', { className: 'muted' }, '正在读取模型枢纽…'));
-      if (!snap) return h('div', { className: 'ap-hub' }, h('style', null, HUB_CSS), h('div', { className: 'err' }, error || '读取失败'));
-      const { channels, models, seats, mcode, usage, gateway, admin } = snap;
-      const tabs = [['channels', '渠道 / 供应商'], ['models', '模型池'], ['seats', '席位分配'], ['sync', '同步与用量']];
-
       const submitChannel = async () => {
         const d = chDraft;
         const r = await act('channel', { ...d, id: d.id || 0, priority: Number(d.priority || 100), enabled: d.enabled !== false }, d.id ? '渠道已更新' : '渠道已添加');
@@ -5413,140 +5707,381 @@ function menuIcon(name) {
         setBusy(true); setError(''); setNotice(''); setApplyReport(null);
         try {
           const r = await hubCall('apply', {});
-          setApplyReport(r); setNotice('已应用到 apihub 并同步六席配置'); await load();
+          setApplyReport(r); setNotice('已应用到 apihub，并同步六席配置（写前已备份）');
+          setTab('sync');
+          await load({ quiet: true });
         } catch (e) { setError(String(e?.message ?? e)); } finally { setBusy(false); }
       };
 
-      const tabsBar = h('div', { className: 'tabs' }, tabs.map(([k, label]) => h('button', { key: k, className: `tab${tab === k ? ' on' : ''}`, onClick: () => setTab(k) }, label)));
-      const statusRow = h('div', { className: 'row', style: { marginBottom: 10 } },
-        gateway.reachable ? h('span', { className: 'tag ok' }, '网关在线') : h('span', { className: 'tag bad' }, '网关不可达'),
-        admin.available ? h('span', { className: 'tag ok' }, '管理接口已连接') : h('span', { className: 'tag warn' }, '管理接口未连接'),
-        h('code', null, gateway.baseUrl || '未配置 router.baseUrl'),
-        h('span', { className: 'muted grow' }, gateway.error || admin.error || ''));
-      const headRow = h('div', { className: 'row' },
-        h('div', { className: 'grow' },
-          h('h2', null, '模型枢纽'),
-          h('div', { className: 'sub' }, 'apihub 网关 · 渠道与密钥只在这里配一次；六个枢纽席位自动同步。MiniMax Code 直连官方，不在此列。')),
-        h('button', { className: 'btn', onClick: load, disabled: loading }, loading ? '刷新中…' : '刷新'));
+      if (!snap) {
+        return h('div', { className: 'ap-hub' }, h('style', null, HUB_CSS),
+          h('div', { className: 'hb-wrap' }, h('div', { className: 'hb-loader', role: 'status' },
+            h('div', { className: 'hb-orbit-load' }, h(HubIco, { name: 'hub', size: 26 })),
+            h('div', { className: 'hb-loader-title' }, loading ? '正在连接模型枢纽…' : '暂时还没连上模型枢纽'),
+            h('div', { className: 'hb-loader-sub' }, loading ? '检查 apihub 网关与管理接口，就绪后自动进入。' : '页面每 8 秒自动重试，apihub 恢复后会直接进入，不用手动刷新。'),
+            error && !loading ? h('div', { className: 'hb-alert is-err', style: { maxWidth: 640, width: '100%', textAlign: 'left', marginTop: 4, marginBottom: 0 } },
+              h('span', { className: 'hb-alert-ico' }, h(HubIco, { name: 'alert', size: 16 })),
+              h('div', null, h('b', null, '连接失败：'), error)) : null,
+            !loading ? h('button', { type: 'button', className: 'btn pri lg', onClick: () => load() }, h(HubIco, { name: 'refresh', size: 15 }), '立即重试') : null)));
+      }
+
+      const channels = snap.channels ?? [];
+      const models = snap.models ?? [];
+      const seats = snap.seats ?? [];
+      const protocols = snap.protocols ?? [];
+      const mcode = snap.mcode ?? {};
+      const usage = snap.usage ?? null;
+      const gateway = snap.gateway ?? {};
+      const admin = snap.admin ?? {};
+      const usageReady = Boolean(usage && usage.totals);
+      const totals = usage?.totals ?? null;
+      const enabledChannels = channels.filter((c) => c.enabled).length;
+      const enabledModels = models.filter((m) => m.enabled);
+      const uniqueEnabled = new Set(enabledModels.map((m) => m.display_name || m.model_id).filter(Boolean)).size;
+      const hasTokenCount = seats.filter((s) => s.hasToken).length;
+      const modelNames = [...new Set(enabledModels.map((m) => m.display_name || m.model_id).filter(Boolean))];
+      const activeSeats = usage?.seats ?? {};
+
+      const hero = h('section', { className: 'hb-hero' },
+        h('div', { className: 'hb-hero-grid' },
+          h('div', { className: 'hb-hero-copy' },
+            h('div', { className: 'hb-brandline' },
+              h('span', { className: 'hb-brandmark' }, h(HubIco, { name: 'hub', size: 14 }), 'PI TOWER · 模型枢纽'),
+              gateway.reachable ? h('span', { className: 'hb-live is-ok' }, h('i'), '网关在线') : h('span', { className: 'hb-live is-bad' }, h('i'), '网关不可达'),
+              admin.available ? h('span', { className: 'hb-live is-ok' }, h('i'), '管理接口已连接') : h('span', { className: 'hb-live is-warn' }, h('i'), '管理接口未连接'),
+              h('span', { className: 'hb-live', title: gateway.baseUrl || '未配置 router.baseUrl', style: { fontFamily: 'ui-monospace,Consolas,monospace' } }, gateway.baseUrl || '未配置 router.baseUrl')),
+            h('h1', null, '不折腾第三方 API，', h('br'), h('span', { className: 'hb-grad' }, '让六个 AI 编程搭子共用一套模型')),
+            h('p', { className: 'hb-lead' },
+              h('b', null, 'Claude Code、Codex、Hermes、Pi、OpenClaw、OpenCode'), ' 六个席位都能直接接入。渠道和密钥只在派塔台配置一次，每个席位各自获得独立令牌、默认模型和可用模型清单——',
+              h('b', null, '不用逐个 CLI 手动研究 API。')),
+            h('div', { className: 'hb-cta' },
+              h('button', { type: 'button', className: 'btn pri lg', disabled: busy || !seats.length, onClick: applyAll }, h(HubIco, { name: busy ? 'refresh' : 'bolt', size: 15 }), busy ? '同步中…' : '应用并同步六席'),
+              h('button', { type: 'button', className: 'btn lg', disabled: loading, onClick: () => load() }, h(HubIco, { name: 'refresh', size: 15 }), loading ? '刷新中…' : '刷新状态'),
+              h('button', { type: 'button', className: 'btn lg', onClick: () => setTab('channels') }, h(HubIco, { name: 'sliders', size: 15 }), '管理渠道')),
+            h('div', { className: 'hb-trust' },
+              h('span', null, h(HubIco, { name: 'shield', size: 13 }), '密钥加密存于 apihub'),
+              h('span', null, h(HubIco, { name: 'key', size: 13 }), '每席独立令牌'),
+              h('span', null, h(HubIco, { name: 'check-circle', size: 13 }), '写配置前自动备份'),
+              h('span', null, h(HubIco, { name: 'cube', size: 13 }), '模型清单统一维护'))),
+          h('div', { className: 'hb-map', 'aria-label': '六个席位统一接入 apihub 模型网关' },
+            h('div', { className: 'hb-map-core' }, h(HubIco, { name: 'hub', size: 18 }), 'apihub · 模型网关'),
+            h('div', { className: 'hb-map-grid' }, HUB_SEAT_ORDER.map((key) => {
+              const meta = HUB_SEAT_META[key];
+              const seat = seats.find((s) => s.key === key);
+              const on = Boolean(seat?.hasToken);
+              return h('div', { key, className: 'hb-map-node', title: `${meta.name} · ${on ? '令牌已分配' : '待配置令牌'}`, style: { '--hb-rgb': meta.rgb } },
+                h(HubSeatLogo, { cli: key, size: 22 }),
+                h('span', { className: 'hb-map-name' }, meta.name),
+                h('i', { className: `hb-map-dot${on ? '' : ' off'}` }));
+            })),
+            h('div', { style: { position: 'relative', marginTop: 11, textAlign: 'center', fontSize: 10.5, color: '#93a9c7', lineHeight: 1.6 } }, '六席共享一个模型入口 · MiniMax Code 直连官方'))));
+
+      const alerts = [];
+      if (error) alerts.push(h('div', { key: 'err', className: 'hb-alert is-err', role: 'alert' },
+        h('span', { className: 'hb-alert-ico' }, h(HubIco, { name: 'alert', size: 16 })),
+        h('div', null, h('b', null, '操作未完成：'), error)));
+      if (notice) alerts.push(h('div', { key: 'ok', className: 'hb-alert is-ok', role: 'status' },
+        h('span', { className: 'hb-alert-ico' }, h(HubIco, { name: 'check-circle', size: 16 })),
+        h('div', null, notice)));
+      if (!error && (!gateway.reachable || !admin.available)) alerts.push(h('div', { key: 'warn', className: 'hb-alert is-warn' },
+        h('span', { className: 'hb-alert-ico' }, h(HubIco, { name: 'alert', size: 16 })),
+        h('div', null, h('b', null, '模型枢纽部分不可用：'), gateway.error || admin.error || '正在等待网关或管理接口就绪，页面每 8 秒自动重试。')));
+
+      const metrics = h('div', { className: 'hb-metrics' },
+        h('div', { className: 'hb-metric', style: { '--hb-rgb': '96,165,250' } },
+          h('div', { className: 'hb-metric-ico' }, h(HubIco, { name: 'server', size: 19 })),
+          h('div', { className: 'hb-metric-body' },
+            h('div', { className: 'hb-metric-k' }, '渠道池 · 已启用'),
+            h('div', { className: 'hb-metric-v' }, String(enabledChannels), h('small', null, `/ ${channels.length} 条`)),
+            h('div', { className: 'hb-metric-s' }, `共 ${channels.length} 条渠道 · 密钥仅显示指纹`))),
+        h('div', { className: 'hb-metric', style: { '--hb-rgb': '167,139,250' } },
+          h('div', { className: 'hb-metric-ico' }, h(HubIco, { name: 'cube', size: 19 })),
+          h('div', { className: 'hb-metric-body' },
+            h('div', { className: 'hb-metric-k' }, '可用模型 · 按名称去重'),
+            h('div', { className: 'hb-metric-v' }, String(uniqueEnabled), h('small', null, '个')),
+            h('div', { className: 'hb-metric-s' }, `${models.length} 条渠道映射 · ${enabledModels.length} 条启用`))),
+        h('div', { className: 'hb-metric', style: { '--hb-rgb': '52,211,153' } },
+          h('div', { className: 'hb-metric-ico' }, h(HubIco, { name: 'users', size: 19 })),
+          h('div', { className: 'hb-metric-body' },
+            h('div', { className: 'hb-metric-k' }, '枢纽席位 · 令牌就绪'),
+            h('div', { className: 'hb-metric-v' }, String(hasTokenCount), h('small', null, '/ 6 席')),
+            h('div', { className: 'hb-metric-s' }, '各自独立令牌、默认模型与可用清单'))),
+        h('div', { className: 'hb-metric', style: { '--hb-rgb': '251,191,36' } },
+          h('div', { className: 'hb-metric-ico' }, h(HubIco, { name: 'activity', size: 19 })),
+          h('div', { className: 'hb-metric-body' },
+            h('div', { className: 'hb-metric-k' }, '累计调用 · 六席合计'),
+            h('div', { className: 'hb-metric-v' }, usageReady ? hubCompact(totals.requests) : '—', usageReady ? h('small', null, '次') : null),
+            h('div', { className: 'hb-metric-s' }, usageReady ? `${hubCompact(totals.totalTokens)} tokens · 成功率 ${hubPct(totals.successRate)}` : '管理接口就绪后显示用量'))));
+
+      const tabDefs = [
+        ['overview', '总览与用量', 'activity', null],
+        ['channels', '渠道 / 供应商', 'server', channels.length],
+        ['models', '模型池', 'cube', models.length],
+        ['seats', '席位分配', 'users', `${hasTokenCount}/6`],
+        ['sync', '同步与记录', 'sync', null],
+      ];
+      const tabsBar = h('div', { className: 'hb-tabs', role: 'tablist', 'aria-label': '模型枢纽分区' },
+        tabDefs.map(([k, label, ico, n]) => h('button', { key: k, type: 'button', role: 'tab', 'aria-selected': tab === k, className: `hb-tab${tab === k ? ' is-on' : ''}`, onClick: () => setTab(k) },
+          h(HubIco, { name: ico, size: 16 }), label, n !== null ? h('span', { className: 'hb-tab-n' }, String(n)) : null)));
 
       let body = null;
-      if (tab === 'channels') {
-        const rows = channels.map((c) => h('tr', { key: c.id },
-          h('td', null, h('b', null, c.name), c.note ? h('div', { className: 'muted' }, c.note) : null),
-          h('td', null, h('span', { className: 'tag' }, c.protocol)),
-          h('td', null, h('code', null, c.base_url)),
-          h('td', null, h('code', null, c.key_fp || '—')),
-          h('td', null, c.priority),
-          h('td', null, c.enabled ? h('span', { className: 'tag ok' }, '启用') : h('span', { className: 'tag' }, '停用')),
-          h('td', null,
-            h('button', { className: 'btn', onClick: () => setChDraft({ ...c, api_key: '' }) }, '编辑'),
-            ' ',
-            h('button', { className: 'btn danger', disabled: busy, onClick: () => act('channel-delete', { id: c.id }, '渠道已删除') }, '删除'))));
+      if (tab === 'overview') {
+        const activeList = HUB_SEAT_ORDER.map((key) => ({ key, meta: HUB_SEAT_META[key], data: activeSeats[key] })).filter((x) => x.data && x.data.requests > 0);
+        const totalRequests = usageReady ? (totals.requests || 0) : 0;
+        let usageBlock = null;
+        if (!usageReady) {
+          usageBlock = h('div', { className: 'hb-empty' },
+            h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'activity', size: 21 })),
+            h('b', null, '用量数据暂时读不到'),
+            h('span', null, gateway.error || admin.error || '管理接口恢复后会自动显示，无需刷新页面。'));
+        } else if (!activeList.length) {
+          usageBlock = h('div', { className: 'hb-empty' },
+            h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'activity', size: 21 })),
+            h('b', null, '还没有六席调用记录'),
+            h('span', null, totalRequests > 0 ? `另有 ${totalRequests} 次请求未映射到这六个席位。` : '从派塔台对话后，这里会按席位汇总调用次数与 token。'));
+        } else {
+          usageBlock = h('div', null,
+            h('div', { className: 'hb-usage-stack', role: 'img', 'aria-label': '六席调用次数占比' }, activeList.map(({ key, meta, data }) => {
+              const pct = totalRequests > 0 ? Math.max(0, Math.min(100, data.requests / totalRequests * 100)) : 0;
+              return h('span', { key, className: 'hb-usage-seg', title: `${meta.name}：${data.requests} 次（${hubPct(pct)}）`, style: { width: `${pct}%`, background: `rgb(${meta.rgb})`, color: `rgb(${meta.rgb})` } });
+            })),
+            h('div', { className: 'hb-usage-legend' },
+              activeList.map(({ key, meta, data }) => h('span', { key, className: 'hb-legend-it' },
+                h('i', { style: { background: `rgb(${meta.rgb})` } }), meta.name, h('b', null, `${hubCompact(data.requests)} 次`), `· ${hubCompact(data.totalTokens)} tokens`)),
+              h('span', { className: 'hb-legend-it' }, h(HubIco, { name: 'activity', size: 12 }), '成功率 ', h('b', null, hubPct(totals.successRate)), `· 失败 ${hubCompact(totals.errors)} 次`)));
+        }
+
+        const cards = h('div', { className: 'hb-usage-grid', style: { marginTop: 16 } }, HUB_SEAT_ORDER.map((key) => {
+          const meta = HUB_SEAT_META[key];
+          const cfg = seats.find((s) => s.key === key) ?? {};
+          const s = activeSeats[key] ?? {};
+          const hasToken = Boolean(cfg.hasToken);
+          const allowedCount = Array.isArray(cfg.allowed) ? cfg.allowed.length : 0;
+          const requests = s.requests ?? 0;
+          const pct = usageReady && totals.requests > 0 ? requests / totals.requests * 100 : 0;
+          const rate = s.successRate;
+          const rateClass = rate === null || rate === undefined ? '' : (rate >= 90 ? 'is-good' : rate >= 70 ? 'is-warn' : 'is-bad');
+          const stateText = !hasToken ? (requests > 0 ? '历史调用 · 无令牌' : '待配置令牌') : (!usageReady ? '令牌就绪 · 用量待读' : (requests > 0 ? '已有调用' : '待首次调用'));
+          const stateClass = !hasToken ? 'warn' : (requests > 0 ? 'ok' : 'blue');
+          return h('div', { key, className: 'hb-usage-card', style: { '--hb-rgb': meta.rgb } },
+            h('div', { className: 'hb-usage-head' },
+              h(HubSeatLogo, { cli: key, size: 20 }),
+              h('div', { style: { minWidth: 0 } },
+                h('div', { className: 'hb-usage-name' }, meta.name),
+                h('div', { className: 'hb-usage-agent', title: `${cfg.agent || `win-${key}`} · 已分配 ${allowedCount} 个模型` }, `${cfg.agent || `win-${key}`} · ${allowedCount} 个模型`)),
+              h('span', { className: `hb-usage-state hb-pill ${stateClass}` }, h('i', { className: 'hb-dot' }), stateText)),
+            h('div', { className: 'hb-usage-main' },
+              h('div', null, h('span', { className: 'hb-usage-big' }, usageReady ? hubCompact(requests) : '—'), usageReady ? h('span', { className: 'hb-usage-unit' }, '次') : null),
+              h('div', { className: 'hb-usage-tokens' }, usageReady ? hubCompact(s.totalTokens) : '—', h('small', null, 'Tokens 总量'))),
+            h('div', { className: 'hb-usage-bar', title: usageReady ? `占六席总调用 ${hubPct(pct)}` : '等待用量数据' },
+              h('span', { style: { width: `${usageReady ? Math.max(0, Math.min(100, pct)) : 0}%` } })),
+            usageReady
+              ? h('div', { className: 'hb-usage-foot' },
+                h('span', null, '输入 ', h('b', null, hubCompact(s.promptTokens))),
+                h('span', null, '输出 ', h('b', null, hubCompact(s.completionTokens))),
+                h('span', { className: rateClass }, `成功率 ${hubPct(rate)}`),
+                (s.errors ?? 0) > 0 ? h('span', { className: 'is-bad' }, `失败 ${hubCompact(s.errors)} 次`) : null)
+              : h('div', { className: 'hb-usage-foot' }, '管理接口返回后显示输入 / 输出与成功率'),
+            h('div', { className: 'hb-usage-meta' },
+              h('span', { title: s.lastActive || '' }, h(HubIco, { name: 'clock', size: 11 }), usageReady && s.lastActive ? `最近 ${hubShortTime(s.lastActive)}` : '暂无调用时间'),
+              h('span', { title: '最近最多 100 条请求的平均耗时' }, h(HubIco, { name: 'bolt', size: 11 }), `平均 ${usageReady ? hubLatency(s.avgLatencyMs) : '—'}`),
+              usageReady && s.lastModel ? h('span', { style: { marginLeft: 'auto', maxWidth: 132 }, title: s.lastModel }, h(HubIco, { name: 'cube', size: 11 }), s.lastModel) : null));
+        }));
+
+        const mcodeMeta = HUB_SEAT_META.mcode;
+        body = h('div', null,
+          h('div', { className: 'hb-panel' },
+            h('div', { className: 'hb-panel-head' },
+              h('div', { className: 'hb-panel-ico' }, h(HubIco, { name: 'activity', size: 19 })),
+              h('div', { className: 'grow' },
+                h('div', { className: 'hb-panel-title' }, '各席位用量统计'),
+                h('div', { className: 'hb-panel-sub' }, 'apihub 已记录的累计调用 · 六个枢纽席位 · 每 8 秒自动刷新')),
+              h('span', { className: 'hb-pill blue' }, h(HubIco, { name: 'clock', size: 12 }), usageReady ? '累计口径' : '等待管理接口')),
+            usageBlock,
+            cards,
+            h('div', { className: 'hb-footnote' }, '统计口径：apihub 已记录的累计请求与 token，按「席位 × 模型」汇总；最近最多 100 条请求用于活跃时间与平均耗时。上游失败或流式中断时 token 可能记为 0，但请求仍会计数。')),
+          h('div', { className: 'hb-direct' },
+            h(HubSeatLogo, { cli: 'mcode', size: 18 }),
+            h('div', { className: 'grow' },
+              h('b', null, `${mcodeMeta.name} · 直连 MiniMax 官方`),
+              '　不经过模型枢纽，不占枢纽令牌与额度，由 MiniMax Code 自己管理模型。'),
+            h('span', { className: 'hb-pill blue' }, h(HubIco, { name: 'bolt', size: 12 }), '官方直连')));
+      } else if (tab === 'channels') {
+        const rows = channels.map((c) => {
+          const rgb = hubProtocolRgb(c.protocol);
+          return h('tr', { key: c.id },
+            h('td', null, h('div', { className: 'hb-cell-main', style: { '--hb-rgb': rgb } },
+              h('span', { className: 'hb-cell-ico' }, h(HubIco, { name: 'server', size: 16 })),
+              h('div', { style: { minWidth: 0 } }, h('div', { className: 'hb-cell-name' }, c.name), c.note ? h('div', { className: 'hb-cell-note' }, c.note) : null))),
+            h('td', null, h('span', { className: 'hb-pill violet' }, c.protocol)),
+            h('td', null, h('div', { className: 'hb-cell-code', title: c.base_url }, h('code', null, c.base_url))),
+            h('td', null, h('div', { className: 'hb-cell-code', title: c.key_fp || '' }, h('code', null, c.key_fp || '—'))),
+            h('td', null, h('b', null, String(c.priority ?? '—'))),
+            h('td', null, c.enabled ? h('span', { className: 'hb-pill ok' }, h('i', { className: 'hb-dot' }), '启用') : h('span', { className: 'hb-pill' }, h('i', { className: 'hb-dot' }), '停用')),
+            h('td', null, h('div', { className: 'hb-row-actions' },
+              h('button', { type: 'button', className: 'btn', onClick: () => setChDraft({ ...c, api_key: '' }) }, h(HubIco, { name: 'edit', size: 13 }), '编辑'),
+              h('button', { type: 'button', className: 'btn danger', disabled: busy, onClick: () => act('channel-delete', { id: c.id }, '渠道已删除') }, h(HubIco, { name: 'trash', size: 13 }), '删除'))));
+        });
         let draftBox = null;
         if (chDraft) {
-          draftBox = h('div', { className: 'card' },
+          draftBox = h('div', { className: 'hb-form' },
+            h('div', { className: 'hb-form-head' }, h(HubIco, { name: chDraft.id ? 'edit' : 'plus', size: 15 }), chDraft.id ? `编辑渠道 #${chDraft.id}` : '新增渠道（密钥只写不读）'),
             h('div', { className: 'row' },
-              h(HubField, { label: '名称' }, h('input', { type: 'text', value: chDraft.name, onChange: (e) => setChDraft({ ...chDraft, name: e.target.value }) })),
-              h(HubField, { label: '协议' }, h('select', { value: chDraft.protocol, onChange: (e) => setChDraft({ ...chDraft, protocol: e.target.value }) }, snap.protocols.map((p) => h('option', { key: p.v, value: p.v }, p.n)))),
+              h(HubField, { label: '名称' }, h('input', { type: 'text', value: chDraft.name, placeholder: '例如：主渠道', onChange: (e) => setChDraft({ ...chDraft, name: e.target.value }) })),
+              h(HubField, { label: '协议' }, h('select', { value: chDraft.protocol, onChange: (e) => setChDraft({ ...chDraft, protocol: e.target.value }) }, protocols.map((p) => h('option', { key: p.v, value: p.v }, p.n)))),
               h(HubField, { label: 'Base URL' }, h('input', { type: 'text', value: chDraft.base_url, placeholder: 'https://…/v1', style: { minWidth: 260 }, onChange: (e) => setChDraft({ ...chDraft, base_url: e.target.value }) }))),
-            h('div', { className: 'row', style: { marginTop: 8 } },
-              h(HubField, { label: chDraft.id ? 'API Key（留空=不改）' : 'API Key' }, h('input', { type: 'password', autoComplete: 'new-password', value: chDraft.api_key, onChange: (e) => setChDraft({ ...chDraft, api_key: e.target.value }) })),
-              h(HubField, { label: '优先级（小者优先）' }, h('input', { type: 'number', value: chDraft.priority, style: { width: 90, minWidth: 0 }, onChange: (e) => setChDraft({ ...chDraft, priority: e.target.value }) })),
-              h(HubField, { label: '备注' }, h('input', { type: 'text', value: chDraft.note, onChange: (e) => setChDraft({ ...chDraft, note: e.target.value }) })),
+            h('div', { className: 'row', style: { marginTop: 10 } },
+              h(HubField, { label: chDraft.id ? 'API Key（留空 = 不修改）' : 'API Key' }, h('input', { type: 'password', autoComplete: 'new-password', value: chDraft.api_key, placeholder: chDraft.id ? '保持原密钥不变' : '加密保存，不回显', onChange: (e) => setChDraft({ ...chDraft, api_key: e.target.value }) })),
+              h(HubField, { label: '优先级（小者优先）' }, h('input', { type: 'number', value: chDraft.priority, style: { width: 100, minWidth: 0 }, onChange: (e) => setChDraft({ ...chDraft, priority: e.target.value }) })),
+              h(HubField, { label: '备注' }, h('input', { type: 'text', value: chDraft.note ?? '', placeholder: '可选', onChange: (e) => setChDraft({ ...chDraft, note: e.target.value }) })),
               h('label', { className: 'chk' }, h('input', { type: 'checkbox', checked: chDraft.enabled !== false, onChange: (e) => setChDraft({ ...chDraft, enabled: e.target.checked }) }), '启用'),
               h('div', { className: 'grow' }),
-              h('button', { className: 'btn pri', disabled: busy || !chDraft.name || !chDraft.base_url, onClick: submitChannel }, '保存渠道'),
-              h('button', { className: 'btn', onClick: () => setChDraft(null) }, '取消')));
+              h('button', { type: 'button', className: 'btn pri', disabled: busy || !chDraft.name || !chDraft.base_url, onClick: submitChannel }, h(HubIco, { name: 'check', size: 14 }), busy ? '保存中…' : '保存渠道'),
+              h('button', { type: 'button', className: 'btn ghost', onClick: () => setChDraft(null) }, '取消')));
         }
+        const empty = h('div', { className: 'hb-empty' }, h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'server', size: 21 })), h('b', null, '还没有渠道'), h('span', null, '添加一个上游渠道并填入 API Key，就能在模型池里映射模型。'));
         body = h('div', null,
-          h('div', { className: 'row', style: { marginBottom: 8 } },
-            h('div', { className: 'grow muted' }, `${channels.length} 条渠道 · 密钥加密存 apihub，仅显示指纹`),
-            h('button', { className: 'btn pri', onClick: () => setChDraft({ name: '', protocol: 'openai-chat', base_url: '', api_key: '', priority: 100, enabled: true, note: '' }) }, '新增渠道')),
+          h('div', { className: 'hb-toolbar' },
+            h('div', { className: 'hb-toolbar-note' }, h(HubIco, { name: 'shield', size: 14 }), `${channels.length} 条渠道 · ${enabledChannels} 条启用 · 密钥加密存 apihub，仅显示指纹`),
+            h('button', { type: 'button', className: 'btn pri', onClick: () => setChDraft({ name: '', protocol: 'openai-chat', base_url: '', api_key: '', priority: 100, enabled: true, note: '' }) }, h(HubIco, { name: 'plus', size: 14 }), '新增渠道')),
           draftBox,
-          h('div', { className: 'card' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, '名称'), h('th', null, '协议'), h('th', null, 'Base URL'), h('th', null, '密钥指纹'), h('th', null, '优先级'), h('th', null, '状态'), h('th', null, ''))),
-            h('tbody', null, rows))));
+          channels.length ? h('div', { className: 'hb-table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, '名称'), h('th', null, '协议'), h('th', null, 'Base URL'), h('th', null, '密钥指纹'), h('th', null, '优先级'), h('th', null, '状态'), h('th', { style: { textAlign: 'right' } }, '操作'))),
+            h('tbody', null, rows))) : empty);
       } else if (tab === 'models') {
-        const rows = models.map((m) => h('tr', { key: m.id },
-          h('td', null, h('b', null, m.display_name || m.model_id)),
-          h('td', null, h('code', null, m.model_id)),
-          h('td', null, m.channel_name || (channels.find((c) => c.id === m.channel_id)?.name) || m.channel_id),
-          h('td', null, h('span', { className: 'tag' }, m.channel_protocol || '—')),
-          h('td', null, m.context_len || '—'),
-          h('td', null, m.enabled ? h('span', { className: 'tag ok' }, '可用') : h('span', { className: 'tag' }, '停用')),
-          h('td', null,
-            h('button', { className: 'btn', onClick: () => setMdDraft({ ...m, display_name: m.display_name || '', enabled: m.enabled !== false }) }, '编辑'),
-            ' ',
-            h('button', { className: 'btn danger', disabled: busy, onClick: () => act('model-delete', { id: m.id }, '模型已删除') }, '删除'))));
+        const rows = models.map((m) => {
+          const rgb = hubProtocolRgb(m.channel_protocol);
+          return h('tr', { key: m.id },
+            h('td', null, h('div', { className: 'hb-cell-main', style: { '--hb-rgb': rgb } },
+              h('span', { className: 'hb-cell-ico' }, h(HubIco, { name: 'cube', size: 16 })),
+              h('div', { style: { minWidth: 0 } }, h('div', { className: 'hb-cell-name' }, m.display_name || m.model_id), m.display_name ? h('div', { className: 'hb-cell-note' }, `显示名 · #${m.id}`) : null))),
+            h('td', null, h('div', { className: 'hb-cell-code', title: m.model_id }, h('code', null, m.model_id))),
+            h('td', null, m.channel_name || channels.find((c) => c.id === m.channel_id)?.name || String(m.channel_id ?? '—')),
+            h('td', null, h('span', { className: 'hb-pill violet' }, m.channel_protocol || '—')),
+            h('td', { title: m.context_len != null ? String(m.context_len) : '', style: { fontVariantNumeric: 'tabular-nums' } }, m.context_len ? hubCompact(m.context_len) : '—'),
+            h('td', null, m.enabled ? h('span', { className: 'hb-pill ok' }, h('i', { className: 'hb-dot' }), '可用') : h('span', { className: 'hb-pill' }, h('i', { className: 'hb-dot' }), '停用')),
+            h('td', null, h('div', { className: 'hb-row-actions' },
+              h('button', { type: 'button', className: 'btn', onClick: () => setMdDraft({ ...m, display_name: m.display_name || '', enabled: m.enabled !== false }) }, h(HubIco, { name: 'edit', size: 13 }), '编辑'),
+              h('button', { type: 'button', className: 'btn danger', disabled: busy, onClick: () => act('model-delete', { id: m.id }, '模型已删除') }, h(HubIco, { name: 'trash', size: 13 }), '删除'))));
+        });
         let draftBox = null;
         if (mdDraft) {
-          draftBox = h('div', { className: 'card' },
+          draftBox = h('div', { className: 'hb-form' },
+            h('div', { className: 'hb-form-head' }, h(HubIco, { name: mdDraft.id ? 'edit' : 'plus', size: 15 }), mdDraft.id ? `编辑模型 #${mdDraft.id}` : '新增模型映射'),
             h('div', { className: 'row' },
-              h(HubField, { label: '渠道' }, h('select', { value: mdDraft.channel_id, onChange: (e) => setMdDraft({ ...mdDraft, channel_id: e.target.value }) }, channels.map((c) => h('option', { key: c.id, value: c.id }, c.name)))),
-              h(HubField, { label: '上游 model_id' }, h('input', { type: 'text', value: mdDraft.model_id, onChange: (e) => setMdDraft({ ...mdDraft, model_id: e.target.value }) })),
-              h(HubField, { label: '显示名（可空=同 model_id）' }, h('input', { type: 'text', value: mdDraft.display_name, onChange: (e) => setMdDraft({ ...mdDraft, display_name: e.target.value }) })),
-              h(HubField, { label: '上下文长度' }, h('input', { type: 'number', value: mdDraft.context_len, style: { width: 110, minWidth: 0 }, onChange: (e) => setMdDraft({ ...mdDraft, context_len: e.target.value }) })),
+              h(HubField, { label: '所属渠道' }, h('select', { value: mdDraft.channel_id, onChange: (e) => setMdDraft({ ...mdDraft, channel_id: e.target.value }) }, channels.map((c) => h('option', { key: c.id, value: c.id }, c.name)))),
+              h(HubField, { label: '上游 model_id' }, h('input', { type: 'text', value: mdDraft.model_id, placeholder: '上游接口的模型名', onChange: (e) => setMdDraft({ ...mdDraft, model_id: e.target.value }) })),
+              h(HubField, { label: '显示名（留空 = 同 model_id）' }, h('input', { type: 'text', value: mdDraft.display_name, placeholder: '在派塔台里显示的名字', onChange: (e) => setMdDraft({ ...mdDraft, display_name: e.target.value }) })),
+              h(HubField, { label: '上下文长度（tokens）' }, h('input', { type: 'number', value: mdDraft.context_len, style: { width: 120, minWidth: 0 }, onChange: (e) => setMdDraft({ ...mdDraft, context_len: e.target.value }) })),
               h('label', { className: 'chk' }, h('input', { type: 'checkbox', checked: mdDraft.enabled !== false, onChange: (e) => setMdDraft({ ...mdDraft, enabled: e.target.checked }) }), '启用'),
               h('div', { className: 'grow' }),
-              h('button', { className: 'btn pri', disabled: busy || !mdDraft.channel_id || !mdDraft.model_id, onClick: submitModel }, '保存模型'),
-              h('button', { className: 'btn', onClick: () => setMdDraft(null) }, '取消')));
+              h('button', { type: 'button', className: 'btn pri', disabled: busy || !mdDraft.channel_id || !mdDraft.model_id, onClick: submitModel }, h(HubIco, { name: 'check', size: 14 }), busy ? '保存中…' : '保存模型'),
+              h('button', { type: 'button', className: 'btn ghost', onClick: () => setMdDraft(null) }, '取消')));
         }
+        const empty = h('div', { className: 'hb-empty' }, h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'cube', size: 21 })), h('b', null, '还没有模型映射'), h('span', null, '先添加渠道，再把上游模型名映射为派塔台可勾选的模型。'));
         body = h('div', null,
-          h('div', { className: 'row', style: { marginBottom: 8 } },
-            h('div', { className: 'grow muted' }, `${models.length} 个模型`),
-            h('button', { className: 'btn pri', onClick: () => setMdDraft({ channel_id: channels[0]?.id ?? 0, model_id: '', display_name: '', context_len: 0, enabled: true }) }, '新增模型')),
+          h('div', { className: 'hb-toolbar' },
+            h('div', { className: 'hb-toolbar-note' }, h(HubIco, { name: 'layers', size: 14 }), `${models.length} 条模型映射 · ${models.filter((m) => m.enabled).length} 条启用 · 勾选后分配到席位`),
+            h('button', { type: 'button', className: 'btn pri', disabled: !channels.length, title: channels.length ? '新增模型映射' : '请先添加渠道', onClick: () => setMdDraft({ channel_id: channels[0]?.id ?? 0, model_id: '', display_name: '', context_len: 0, enabled: true }) }, h(HubIco, { name: 'plus', size: 14 }), '新增模型')),
           draftBox,
-          h('div', { className: 'card' }, h('table', null,
-            h('thead', null, h('tr', null, h('th', null, '显示名'), h('th', null, '上游 model_id'), h('th', null, '渠道'), h('th', null, '协议'), h('th', null, '上下文'), h('th', null, '状态'), h('th', null, ''))),
-            h('tbody', null, rows))));
+          models.length ? h('div', { className: 'hb-table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, '显示名'), h('th', null, '上游 model_id'), h('th', null, '渠道'), h('th', null, '协议'), h('th', null, '上下文'), h('th', null, '状态'), h('th', { style: { textAlign: 'right' } }, '操作'))),
+            h('tbody', null, rows))) : empty);
       } else if (tab === 'seats') {
         body = h('div', null,
-        h('div', { className: 'muted', style: { marginBottom: 8 } }, '六个枢纽席位各自独立令牌；勾选可用模型并选默认。保存后点「同步与用量 → 应用并同步六席」才会推到 apihub 和各家 CLI。思维档位从模型元数据读取（读不到的按该 CLI 支持的档位列出），只在派塔台对话没有单独选档时作为默认；外部 CLI 直接运行仍用它自己的配置。'),
-        seats.map((seat) => h(HubSeatEditor, { key: seat.key, seat, models, effortChoices: snap.effortChoices, onSaved: load })),
-          h('div', { className: 'seat direct' },
-            h('div', { className: 'row' }, h('b', null, mcode.label), h('span', { className: 'tag warn' }, '直连 MiniMax 官方'), h('span', { className: 'muted grow' }, mcode.note)),
-            h('div', { className: 'muted', style: { marginTop: 6 } }, `官方模型（mcode 自己管理）：${mcode.models.join(' · ')}`)));
+          h('div', { className: 'hb-panel' },
+            h('div', { className: 'hb-panel-head', style: { marginBottom: 0 } },
+              h('div', { className: 'hb-panel-ico' }, h(HubIco, { name: 'sliders', size: 19 })),
+              h('div', { className: 'grow' },
+                h('div', { className: 'hb-panel-title' }, '六席令牌与模型分配'),
+                h('div', { className: 'hb-panel-sub' }, '六席各有独立令牌与可用清单；勾选模型、选默认与思维档位后先「保存分配」，再到「同步与记录」点「应用并同步六席」才会写入 apihub 与各家 CLI 配置（写前自动备份）。思维档位来自模型元数据；外部 CLI 直接运行仍用自身配置。')))),
+          seats.length ? seats.map((seat) => h(HubSeatEditor, { key: seat.key, seat, models, effortChoices: snap.effortChoices, onSaved: () => load({ quiet: true }) }))
+            : h('div', { className: 'hb-empty' }, h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'users', size: 21 })), h('b', null, '还没有席位分配数据'), h('span', null, 'apihub 管理接口就绪后会自动载入六个枢纽席位。')),
+          h('div', { className: 'hb-seat direct', style: { '--hb-rgb': HUB_SEAT_META.mcode.rgb } },
+            h('div', { className: 'hb-seat-head' },
+              h(HubSeatLogo, { cli: 'mcode', size: 20 }),
+              h('div', { style: { minWidth: 0 } },
+                h('div', { className: 'hb-seat-title' }, mcode.label || HUB_SEAT_META.mcode.name),
+                h('div', { className: 'hb-seat-desc' }, mcode.note || HUB_SEAT_META.mcode.role)),
+              h('div', { className: 'hb-seat-badges' }, h('span', { className: 'hb-pill blue' }, h(HubIco, { name: 'bolt', size: 12 }), '直连 MiniMax 官方'))),
+            h('div', { className: 'hb-model-grid' },
+              (Array.isArray(mcode.models) && mcode.models.length ? mcode.models : ['由 MiniMax Code 官方管理']).map((name) => h('span', { key: name, className: 'hb-chk', style: { cursor: 'default' } }, h(HubIco, { name: 'cube', size: 13 }), name))),
+            h('div', { className: 'hb-seat-desc' }, 'MiniMax Code 不经过模型枢纽，也不使用上面的席位令牌；这里只展示它自己管理的官方模型。')));
       } else {
         let reportBox = null;
         if (applyReport) {
-          reportBox = h('div', { style: { marginTop: 10 } },
-            h('div', { className: 'muted' }, 'apihub 席位：'),
-            (applyReport.seats ?? []).map((s) => h('div', { key: s.seat, className: 'muted' }, `· ${s.seat} → ${s.agent}（${s.tokenCreated ? '新令牌' : '沿用令牌'}），允许 ${s.allowed} 个模型，默认 ${s.defaultModel}`)),
-            h('div', { className: 'muted', style: { marginTop: 6 } }, 'CLI 同步：'),
-            (applyReport.sync ?? []).map((s) => h('div', { key: s.seat, className: 'muted' }, `· ${s.seat}: ${s.ok ? '已同步' : '失败 ' + (s.error || '')}`)));
+          const rs = Array.isArray(applyReport.seats) ? applyReport.seats : [];
+          const sync = Array.isArray(applyReport.sync) ? applyReport.sync : [];
+          reportBox = h('div', { className: 'hb-report' },
+            h('div', { className: 'hb-report-title' }, h(HubIco, { name: 'check-circle', size: 14 }), '上次同步报告'),
+            rs.length || sync.length ? h('div', { className: 'hb-report-grid' },
+              rs.map((s) => {
+                const name = HUB_SEAT_META[s.seat]?.name ?? s.seat;
+                return h('div', { key: `ap-${s.seat}`, className: 'hb-report-row' },
+                  h('span', { className: 'ok', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+                    h(HubIco, { name: 'check-circle', size: 13 }),
+                    `${name} → ${s.agent ?? `win-${s.seat}`} · ${s.tokenCreated ? '新令牌' : '沿用令牌'} · ${s.allowed ?? '—'} 个模型 · 默认 ${s.defaultModel ?? '—'}`));
+              }),
+              sync.map((s) => {
+                const name = HUB_SEAT_META[s.seat]?.name ?? s.seat;
+                return h('div', { key: `sync-${s.seat}`, className: 'hb-report-row' },
+                  h('span', { className: s.ok ? 'ok' : 'fail', style: { display: 'inline-flex', alignItems: 'center', gap: 5 } },
+                    h(HubIco, { name: s.ok ? 'check-circle' : 'alert', size: 13 }),
+                    `CLI · ${name}：${s.ok ? '已同步' : `失败${s.error ? ` · ${s.error}` : ''}`}`));
+              })) : h('div', { className: 'muted' }, '同步已完成，但上游未返回逐席详情。'));
         }
-        let recentBox = h('div', { className: 'muted' }, '暂无请求记录');
-        if (usage?.recent?.length) {
-          const urows = usage.recent.map((r, i) => h('tr', { key: i },
-            h('td', null, r.ts), h('td', null, r.agent_name || '—'), h('td', null, r.model_name || '—'),
-            h('td', null, h('span', { className: `tag${r.status >= 200 && r.status < 300 ? ' ok' : r.status >= 400 ? ' bad' : ''}` }, r.status)),
-            h('td', null, `${r.latency_ms ?? 0}ms`), h('td', { className: 'muted' }, (r.err_msg || '').slice(0, 120))));
-          recentBox = h('table', null,
-            h('thead', null, h('tr', null, h('th', null, '时间'), h('th', null, '席位'), h('th', null, '模型'), h('th', null, '状态'), h('th', null, '耗时'), h('th', null, '错误'))),
-            h('tbody', null, urows));
+        const recent = Array.isArray(usage?.recent) ? usage.recent : [];
+        let recentBox;
+        if (!usageReady) {
+          recentBox = h('div', { className: 'hb-empty' }, h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'clock', size: 21 })), h('b', null, '最近请求等待管理接口'), h('span', null, gateway.error || admin.error || '恢复后每 8 秒自动刷新。'));
+        } else if (!recent.length) {
+          recentBox = h('div', { className: 'hb-empty' }, h('div', { className: 'hb-empty-ico' }, h(HubIco, { name: 'clock', size: 21 })), h('b', null, '还没有请求记录'), h('span', null, '从任一枢纽席位发起对话后，这里会显示时间、模型、状态码、耗时与 token。'));
+        } else {
+          const urows = recent.slice(0, 20).map((r, i) => {
+            const meta = hubMetaForAgent(r.agent_name);
+            const cls = r.status >= 200 && r.status < 300 ? 'ok' : (r.status >= 300 && r.status < 400 ? 'mid' : 'bad');
+            const err = String(r.err_msg || '');
+            return h('tr', { key: i },
+              h('td', null, h('span', { className: 'hb-recent-time', title: String(r.ts || '') }, hubShortTime(r.ts))),
+              h('td', null, h('span', { className: 'hb-recent-seat' }, meta ? h(HubSeatLogo, { cli: meta.key, size: 12 }) : null, meta ? meta.name : (r.agent_name || '—'))),
+              h('td', null, h('div', { className: 'hb-cell-code', title: r.model_name || '' }, h('code', null, r.model_name || '—'))),
+              h('td', null, h('span', { className: `hb-status-pill ${cls}` }, String(r.status ?? '—'))),
+              h('td', { title: `输入 ${r.prompt_tk ?? 0} · 输出 ${r.completion_tk ?? 0}`, style: { fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, `↑${hubCompact(r.prompt_tk ?? 0)} ↓${hubCompact(r.completion_tk ?? 0)}`),
+              h('td', { style: { fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, hubLatency(r.latency_ms)),
+              h('td', { title: err, style: { maxWidth: 210, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: err ? '#fda4af' : 'var(--hb-mut)' } }, err ? err.slice(0, 120) : '—'));
+          });
+          recentBox = h('div', { className: 'hb-table-wrap' }, h('table', null,
+            h('thead', null, h('tr', null, h('th', null, '时间'), h('th', null, '席位'), h('th', null, '模型'), h('th', null, '状态'), h('th', null, 'Tokens 输入 / 输出'), h('th', null, '耗时'), h('th', null, '错误信息'))),
+            h('tbody', null, urows)));
         }
         body = h('div', null,
-          h('div', { className: 'card' },
-            h('div', { className: 'row' },
+          h('div', { className: 'hb-panel' },
+            h('div', { className: 'hb-sync-hero' },
+              h('div', { className: 'hb-sync-ico' }, h(HubIco, { name: 'sync', size: 23 })),
               h('div', { className: 'grow' },
-                h('b', null, '应用并同步六席'),
-                h('div', { className: 'muted' }, '按「席位分配」为六席建/复用 apihub agent 与令牌、写 ACL/默认模型，并重写各家 router 配置（写前备份）。mcode 不动。')),
-              h('button', { className: 'btn pri', disabled: busy, onClick: applyAll }, busy ? '同步中…' : '应用并同步六席')),
+                h('div', { className: 'hb-sync-title' }, '应用并同步六席'),
+                h('div', { className: 'hb-sync-sub' }, '按「席位分配」为六席创建或复用 apihub agent 与令牌，写入可用模型 ACL 和默认模型；再重写各家 CLI 的 router 配置，写前自动备份。MiniMax Code 直连，不会被改动。')),
+              h('button', { type: 'button', className: 'btn pri lg', disabled: busy || !seats.length, onClick: applyAll }, h(HubIco, { name: 'sync', size: 15 }), busy ? '同步中…' : '应用并同步六席')),
             reportBox),
-          h('div', { className: 'card' }, h('b', null, '最近请求'), recentBox));
+          h('div', { className: 'hb-panel' },
+            h('div', { className: 'hb-panel-head' },
+              h('div', { className: 'hb-panel-ico' }, h(HubIco, { name: 'clock', size: 19 })),
+              h('div', { className: 'grow' },
+                h('div', { className: 'hb-panel-title' }, '最近请求'),
+                h('div', { className: 'hb-panel-sub' }, 'apihub 最近最多 100 条 · 这里显示最近 20 条 · 时间按网关原始记录展示')),
+              recent.length ? h('span', { className: 'hb-pill blue' }, h(HubIco, { name: 'activity', size: 12 }), `最近 ${recent.length} 条样本`) : null),
+            recentBox));
       }
 
       return h('div', { className: 'ap-hub' },
         h('style', null, HUB_CSS),
-        headRow,
-        statusRow,
-        error ? h('div', { className: 'err' }, error) : null,
-        notice ? h('div', { className: 'ok' }, notice) : null,
-        tabsBar,
-        body);
-
+        h('div', { className: 'hb-wrap' },
+          hero,
+          alerts,
+          metrics,
+          tabsBar,
+          body));
     }
-
     return {
       inject: ['slots'],
       apply(ctx) {
