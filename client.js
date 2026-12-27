@@ -4399,7 +4399,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v89'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v90'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,

@@ -1,6 +1,6 @@
 {
   "name": "dsh-pi-tower",
-  "version": "1.88.1",
+  "version": "1.88.2",
   "license": "MIT",
   "homepage": "https://github.com/chinaantonyfeng/dsh-pi-tower#readme",
   "repository": {
@@ -16,7 +16,7 @@
     "test": "node --test tests/route-admission.test.mjs tests/reply-guard.test.mjs tests/user-bubble-style.test.mjs"
   },
   "engines": {
-    "dsh": ">=0.3.0-rc.5"
+    "dsh": ">=0.4.0-rc.1"
   },
   "exports": {
     ".": "./index.js",

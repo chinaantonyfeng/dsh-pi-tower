@@ -47,7 +47,7 @@ try { nodePty = requireFromPanel('node-pty') } catch { /* not installed */ }
 const PTY_SESSIONS = new Map()
 
 export const name = 'ai-panel'
-// `connection` is the Host's authenticated transport (DSH >= 0.3.0-rc.5). Keep
+// `connection` is the Host's authenticated transport (DSH >= 0.4.0-rc.1). Keep
 // it as a hard dependency: browser/capability routes are admitted by the Host,
 // and even the deliberate anonymous MCP callback must pass Connection's
 // Host/Origin fence before reaching our own loopback + per-turn UUID checks.
@@ -4071,7 +4071,7 @@ export function apply(ctx, rawConfig = {}) {
     path: '/dsh-ai-panel/mcp',
     // Claude CLI is a local MCP client and cannot present DSH's web credential.
     // This route only speaks the tiny approval protocol; the per-turn UUID is
-    // the capability for tools/call. DSH >= 0.3.0 still applies Connection's
+    // the capability for tools/call. DSH 0.4.0-rc.1 still applies Connection's
     // Host/Origin fence to this anonymous route; the handler additionally
     // requires a loopback peer. Never relax this to a non-loopback listener.
     auth: 'anonymous',

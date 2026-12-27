@@ -3,7 +3,7 @@
 在一个界面里调用七个 AI 编程命令行助手：**Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code**。
 
 > 本项目是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**第三方插件**，
-> 不是 DeepSeek 官方出品，也未获其背书。1.87.2 起要求 DSH **≥ 0.3.0-rc.5**（已在 0.3.0-rc.5 上验证）；
+> 不是 DeepSeek 官方出品，也未获其背书。当前版本 1.88.2 要求 DSH **≥ 0.4.0-rc.1**（已在 0.4.0-rc.1 上使用并验证）；
 > DSH 官方声明目前处于 developer preview，会有兼容性破坏性变更。
 
 ![派塔台：七个 CLI 编程助手，一屏调度（商店界面示意）](assets/screens/shot-01-seats.png)
@@ -28,6 +28,7 @@
 - **收尾不靠进程「自觉」**：七个席位都以自己「本轮结束」的信号收尾（Claude 的 `result`、Pi 的 `agent_settled`、Codex 的 `turn.completed` / `turn.failed`、MiniMax Code 的 `exec.completed`，其余三家以输出流结束为准），进程若迟迟不退出会在宽限期后回收并记日志 —— 不会出现「CLI 已经答完、面板还一直显示工作中」。
 - **长任务异常输出保护（1.88.0）**：七席共用同一个输出保护层。模型回复陷入明显重复循环、超过安全展示上限，或在报错/中止/提前断线后只留下半截时，派塔台会收起异常正文并显示清楚的「模型输出异常」警告卡，不把退化文字铺成正常答复，也不让人误以为是界面排版坏了。已经执行的工具、落盘文件、改动与产物仍保留；历史回放、共享线程、复制、导出与飞书同步同样清洗。它是显示与收尾防护，不改变模型，也不能保证替代对上游生成质量的修复；旧线程若已被原生 CLI 写入坏上下文，仍建议新开对话或从出错前正常轮分叉。
 - **用户短消息不再无谓折行（1.88.1）**：自己的气泡按文字自然宽度显示，上限放在右侧消息列而不是会随内容收缩的气泡自身，约 40 字的单行短消息不会再被提前挤成两行；较长内容仍自然折行，右对齐与配色不变。面板徽标为 **v89**。
+- **DSH 版本声明更新（1.88.2）**：派塔台当前在 DSH 0.4.0-rc.1 上使用并验证；本版起 README、技能说明与包内 `engines.dsh` 统一要求 DSH ≥ 0.4.0-rc.1，面板徽标为 **v90**。只更新版本声明与文档，业务功能不变。
 - **运维小工具**：体检（`/health`）、自动任务（`/bots`）、角色（`/persona`）、诊断（`/diag`）。
 - **七席升级提示**：只读检查七个 CLI 是否有新版本；有新版时在左侧栏该席位行尾和体检列表里显示绿色向上小箭头，鼠标悬停可见「已装 → 最新」。只提示、不自动升级。详见下文「七席升级提示」。
 - **自动发现**：装好插件就能找到本机已装的 CLI；没装的会告诉你怎么装。
@@ -37,7 +38,7 @@
 
 ## 安装
 
-1. 先装好 DeepSeek Harness ≥ **0.3.0-rc.5**，并确认能正常对话。
+1. 先装好 DeepSeek Harness ≥ **0.4.0-rc.1**，并确认能正常对话。
 2. 装上派塔台，任选一种：
    - **在 DSH Market 里装（推荐）**：打开 DSH 左侧「插件」→「插件市场」，搜索 `dsh-pi-tower` 或 `chinaantonyfeng/dsh-pi-tower`，按提示安装。
    - **对 DSH 说一句话就行，不用先下载**：「用 `plugin_manager` 的 `install_bundle` 安装
@@ -56,13 +57,13 @@
 > 装完请读 `skills/pi-tower/SKILL.md` 并照它装七家 CLI、配模型：每一步先把命令给用户看并得到同意，密钥不要回显。需要模型枢纽或内置飞书时，主技能会路由到随附的 `skills/pi-tower-model-hub/SKILL.md` 与 `skills/pi-tower-feishu/SKILL.md`。
 > 以后要更新，就换成 main 的新提交号再装一次（只有钉完整提交号的 Git 来源才能更新）。
 
-> **权限与边界**：派塔台 1.87.2 起把全部浏览器业务路由显式声明为需要 DSH 宿主认证，并声明对 `connection` 的依赖；唯一匿名入口是供本机 Claude CLI 回传工具审批的 MCP 回调，它仍受 DSH 0.3 的 Host/Origin 来源检查约束，处理器只接受回环来源并要求当轮随机 UUID。飞书入站走进程内桥接，不开放公网回调端口。详细说明与版本变更见 [docs/DETAIL.md](docs/DETAIL.md)。
+> **权限与边界**：派塔台 1.87.2 起把全部浏览器业务路由显式声明为需要 DSH 宿主认证，并声明对 `connection` 的依赖；唯一匿名入口是供本机 Claude CLI 回传工具审批的 MCP 回调，它在 DSH 0.4.0-rc.1 上也受 Host/Origin 来源检查约束，处理器只接受回环来源并要求当轮随机 UUID。飞书入站走进程内桥接，不开放公网回调端口。详细说明与版本变更见 [docs/DETAIL.md](docs/DETAIL.md)。
 
 > **商店素材**：仓库 `assets/screens/` 下的宣传图是为商店绘制的界面示意，用量等数字为演示数据，不代表任何真实用户的账户或统计；实际界面和用量以你安装后的产品为准。
 
 ## 依赖
 
-- DeepSeek Harness（验证过 0.3.0-rc.5）
+- DeepSeek Harness（当前在 0.4.0-rc.1 上使用并验证）
 - Node.js（`node-pty` 是原生模块；若终端页签提示未安装，在插件目录执行 `npm i`）
 - npm 依赖（`npm i` 自动安装）：`node-pty`、`@xterm/xterm`、`@xterm/addon-fit`，以及飞书接入用的 `@larksuiteoapi/node-sdk`、`qrcode`
 - 七家 CLI 各自安装（命令表在 `skills/pi-tower/SKILL.md`）
