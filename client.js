@@ -224,6 +224,12 @@ window.__ModuleLoader__.load({
       const text = String(raw ?? '').trim();
       if (!text) return null;
       const table = [
+        [/max_output_tokens|incomplete response returned|maximum context length|context_length_exceeded|too many output tokens/i,
+          '回答撞到输出上限，被截断了',
+          '已完成的工作和文件通常不受影响。先新开对话或重发一次；若任务较长，可以拆成几步，或把思考档位降一档再试。'],
+        [/context window|prompt is too long|too many tokens|上下文超过/i,
+          '这条对话的上下文太长了',
+          '新开一个对话，或从较早的正常回复处分叉，把当前进度带到新线程继续。'],
         // 连接被掐断时浏览器只给一句 `network error` / `terminated`，看不出
         // 发生了什么：这几乎都是「页面刷新 / 插件重载 / 网络中断」把 SSE 断了，
         // 而不是 CLI 报错（CLI 那边的报错会带 4xx/5xx 或 exit 码）。
@@ -270,6 +276,27 @@ window.__ModuleLoader__.load({
         h('details', { className: 'ap-err-raw' },
           h('summary', null, '原始报错'),
           h('pre', null, info.raw)));
+    }
+
+    /**
+     * ★ 2026-12-27: 七席统一输出保护卡。异常正文不会作为普通回答铺开；
+     * 用户看到的是“系统识别并拦住了异常输出”，而不是像面板排版坏了。
+     * 内容由服务端 output-guard 事件或 restore 时的本地判定生成。
+     */
+    function ReplyGuardBlock({ issue }) {
+      if (!issue || typeof issue !== 'object') return null;
+      return h('div', { className: 'ap-guard', role: 'status' },
+        h('div', { className: 'ap-guard-title' }, String(issue.title || '模型输出异常，已隐藏异常正文')),
+        issue.message ? h('div', { className: 'ap-guard-message' }, String(issue.message)) : null,
+        issue.hint ? h('div', { className: 'ap-guard-hint' }, String(issue.hint)) : null,
+        issue.code === 'REPLY_REPETITION' && issue.chars
+          ? h('div', { className: 'ap-guard-meta' }, `已拦截异常正文约 ${Number(issue.chars).toLocaleString('en-US')} 字符；工具过程与已落盘文件不受影响。`)
+          : null,
+        issue.preview
+          ? h('details', { className: 'ap-guard-preview' },
+            h('summary', null, '查看开头 / 结尾片段'),
+            h('pre', null, String(issue.preview)))
+          : null);
     }
 
     /** Line-level diff (LCS). Bounded so a huge rewrite degrades instead of freezing. */
@@ -725,13 +752,22 @@ window.__ModuleLoader__.load({
                 const response = await fetch(`/dsh-ai-panel/session?cli=${encodeURIComponent(cli)}&id=${encodeURIComponent(session)}`);
                 const data = await response.json();
                 const incoming = (data.messages || [])
-                  .filter((message) => message && (message.text || '').trim())
-                  .map((message) => ({
-                    role: message.role === 'user' ? 'user' : 'assistant',
-                    text: message.text,
-                    done: true,
-                    fromTerminal: true,
-                  }));
+                  .filter((message) => message && ((message.text || '').trim() || message.replyIssue))
+                  .map((message) => {
+                    const safe = normalizeReplyMessage({
+                      role: message.role === 'user' ? 'user' : 'assistant',
+                      text: message.text || '',
+                      done: true,
+                      ...(message.replyIssue ? { replyIssue: message.replyIssue } : {}),
+                    });
+                    return {
+                      role: safe.role,
+                      text: safe.replyIssue ? '' : safe.text,
+                      ...(safe.replyIssue ? { replyIssue: safe.replyIssue } : {}),
+                      done: true,
+                      fromTerminal: true,
+                    };
+                  });
                 if (!incoming.length) { setStatus('终端会话里还没有可同步的对话'); return; }
                 let added = 0;
                 store.patchThread((thread) => {
@@ -1262,18 +1298,89 @@ function menuIcon(name) {
      *     思考、产物等 UI 元数据不丢），只把 CLI 新增的轮次追加到末尾。
      *   - 用顺序对齐而不是 Set 去重：用户完全可能连续发两次「继续」。
      */
-    const sameTranscriptMessage = (left, right) => Boolean(left && right)
-      && (left.role === 'user' ? 'user' : 'assistant') === (right.role === 'user' ? 'user' : 'assistant')
-      && String(left.text ?? '').trim() === String(right.text ?? '').trim();
+    /**
+     * ★ 2026-12-27: 与服务端 reply-guard.js 同一口径的最后一道本地防线。
+     * 旧版 localStorage、原生 transcript 回放、共享线程可能仍带异常长文；
+     * 显示/恢复前再过一遍，重复退化或失败半成品只留下警告，不铺原文。
+     * （client.js 是独立 IIFE，不能 import Node 模块，阈值与文案保持同步。）
+     */
+    const REPLY_GUARD_LIMITS = Object.freeze({
+      minSampleChars: 4000, windowChars: 16000, ngram: 8, minDistinctRatio: 0.22, maxReplyChars: 200000,
+    });
+    function replyRepetitionProfile(text) {
+      const compact = String(text ?? '').replace(/\s+/gu, '');
+      if (compact.length < REPLY_GUARD_LIMITS.minSampleChars) return { repetitive: false };
+      const window = compact.slice(-REPLY_GUARD_LIMITS.windowChars);
+      const total = window.length - REPLY_GUARD_LIMITS.ngram + 1;
+      const seen = new Set();
+      for (let i = 0; i < total; i += 1) seen.add(window.slice(i, i + REPLY_GUARD_LIMITS.ngram));
+      const distinctRatio = total > 0 ? seen.size / total : 1;
+      return { repetitive: total > 0 && distinctRatio < REPLY_GUARD_LIMITS.minDistinctRatio, distinctRatio };
+    }
+    function makeUiReplyIssue(code, chars, extra) {
+      if (code === 'REPLY_REPETITION') {
+        return { code, chars, title: '模型回复出现大量重复，已隐藏异常正文',
+          message: '这次回复在生成时陷入重复循环，已不能作为正常答复阅读。异常原文不再铺在对话里，避免看起来像派塔台排版坏了。',
+          hint: '这不是你的操作造成的，也不会撤销已经完成的工具操作和文件。请新开对话，或从出错前那一条正常回复处分叉后再试。' };
+      }
+      if (code === 'REPLY_INCOMPLETE') {
+        return { code, chars, title: '本轮没有正常完成，未完成的回复已隐藏',
+          message: '智能体在给出最终答复前中断或报错，刚才产生的文字只是半成品，不能当作最终结果。',
+          hint: '已完成的操作仍保留在上面的过程记录里。可以重发一次；如果这条线程反复失败，请新开对话或从出错前的正常回复处分叉。' };
+      }
+      return { code: 'REPLY_TOO_LONG', chars, title: '回复过长，完整正文未直接展开',
+        message: `这次回复超过安全展示上限（${Number(chars || 0).toLocaleString('en-US')} 字符），为了避免页面卡顿，没有把全文铺进气泡。`,
+        hint: '可以新开对话把任务拆小，或到该 CLI 自己的会话记录里查看完整输出。下面的只是开头与结尾片段，不代表全文。',
+        ...(extra?.preview ? { preview: extra.preview } : {}) };
+    }
+    function reviewReplyTextForUi(text, options = {}) {
+      const raw = String(text ?? '');
+      if (!raw.trim()) return null;
+      const profile = replyRepetitionProfile(raw);
+      if (profile.repetitive) return makeUiReplyIssue('REPLY_REPETITION', raw.length);
+      if (options.failed) return makeUiReplyIssue('REPLY_INCOMPLETE', raw.length);
+      if (raw.length > REPLY_GUARD_LIMITS.maxReplyChars) {
+        return makeUiReplyIssue('REPLY_TOO_LONG', raw.length, {
+          preview: `${raw.slice(0, 1400)}\n\n…（中间未展开）…\n\n${raw.slice(-500)}`,
+        });
+      }
+      return null;
+    }
+    function normalizeReplyMessage(message) {
+      if (!message || typeof message !== 'object' || message.role === 'user') return message;
+      if (message.replyIssue) return { ...message, text: '' };
+      const text = typeof message.text === 'string' ? message.text : '';
+      if (!text.trim()) return message;
+      const issue = reviewReplyTextForUi(text, { failed: Boolean(message.error) && message.done !== false });
+      return issue ? { ...message, text: '', replyIssue: issue } : message;
+    }
+
+    const sameTranscriptMessage = (left, right) => {
+      if (!left || !right) return false;
+      if ((left.role === 'user' ? 'user' : 'assistant') !== (right.role === 'user' ? 'user' : 'assistant')) return false;
+      const li = left.replyIssue, ri = right.replyIssue;
+      if (li || ri) return li?.code === ri?.code && Number(li?.chars || 0) === Number(ri?.chars || 0);
+      return String(left.text ?? '').trim() === String(right.text ?? '').trim();
+    };
 
     function mergeTranscriptMessages(thread, incoming) {
       const canonical = (Array.isArray(incoming) ? incoming : [])
-        .filter((message) => message && typeof message.text === 'string' && message.text.trim())
-        .map((message) => ({
-          role: message.role === 'user' ? 'user' : 'assistant',
-          text: message.text.trim(),
-          done: true,
-        }));
+        .filter((message) => message && ((typeof message.text === 'string' && message.text.trim()) || message.replyIssue))
+        .map((message) => {
+          const safe = normalizeReplyMessage({
+            ...message,
+            role: message.role === 'user' ? 'user' : 'assistant',
+            text: typeof message.text === 'string' ? message.text.trim() : '',
+            done: true,
+            ...(message.replyIssue ? { replyIssue: message.replyIssue } : {}),
+          });
+          return {
+            role: safe.role,
+            text: safe.replyIssue ? '' : safe.text,
+            done: true,
+            ...(safe.replyIssue ? { replyIssue: safe.replyIssue } : {}),
+          };
+        });
       if (!canonical.length) return thread;
       const current = Array.isArray(thread.messages) ? thread.messages : [];
       let i = 0;
@@ -1306,14 +1413,14 @@ function menuIcon(name) {
         origin: 'feishu',
         feishu: remote.feishu || null,
         messages: (Array.isArray(remote.messages) ? remote.messages : []).map((message) => ({
-          ...message,
+          ...normalizeReplyMessage(message),
           done: message.done !== false,
           tools: Array.isArray(message.tools) ? message.tools : [],
         })),
       });
       const settle = (thread) => ({
         ...thread,
-        messages: thread.messages.slice(-MAX_MESSAGES).map((message) => ({ ...message, done: true })),
+        messages: thread.messages.slice(-MAX_MESSAGES).map((message) => normalizeReplyMessage({ ...message, done: true })),
       });
       const blank = () => {
         const thread = newThreadFor(cli);
@@ -1414,6 +1521,7 @@ function menuIcon(name) {
             ts: message.ts || message.startedAt || Date.now(),
             done: message.done === true,
             ...(message.error ? { error: String(message.error).slice(0, 2000) } : {}),
+            ...(message.replyIssue && typeof message.replyIssue === 'object' ? { replyIssue: message.replyIssue } : {}),
             ...(Array.isArray(message.tools) && message.tools.length ? { tools: message.tools.slice(-24) } : {}),
             ...(typeof message.thinking === 'string' && message.thinking ? { thinking: message.thinking.slice(-8000) } : {}),
             ...(Array.isArray(message.artifacts) && message.artifacts.length ? { artifacts: message.artifacts.slice(0, 12) } : {}),
@@ -1929,6 +2037,14 @@ function menuIcon(name) {
 .ap-act-body .ap-diffs{margin-top:0}
 .ap-err{margin-top:7px;font-size:11.5px;color:#f87171}
 .ap-notice{margin-top:6px;font-size:11px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ap-guard{margin:0 0 8px;padding:9px 11px;border:1px solid rgba(251,191,36,.34);border-left:3px solid #fbbf24;border-radius:8px;background:rgba(251,191,36,.075);font-size:12px;line-height:1.65;color:var(--dsw-text-secondary,#cbd5e1)}
+.ap-guard-title{font-weight:600;color:#fcd34d}
+.ap-guard-message{margin-top:2px}
+.ap-guard-hint{margin-top:4px;color:var(--dsw-text-muted,#94a3b8)}
+.ap-guard-meta{margin-top:4px;font-size:11px;opacity:.72}
+.ap-guard-preview{margin-top:6px;font-size:11px}
+.ap-guard-preview summary{cursor:pointer;color:var(--ap-tint)}
+.ap-guard-preview pre{margin:5px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;opacity:.9}
 .ap-foot{margin-top:7px;text-align:right;font-size:11px;color:var(--dsw-text-muted,#64748b)}
 .ap-md>:first-child{margin-top:0}
 .ap-md>:last-child{margin-bottom:0}
@@ -3611,7 +3727,7 @@ function menuIcon(name) {
           if (!data.ok) throw new Error(data.error || '载入失败');
           store.addThread({
             ...newThread(entry.id, entry.title),
-            messages: (data.messages ?? []).map((message) => ({ ...message, done: true })),
+            messages: (data.messages ?? []).map((message) => normalizeReplyMessage({ ...message, done: true })),
           });
           setShowHistory(false);
         } catch (error) {
@@ -3672,7 +3788,7 @@ function menuIcon(name) {
         store.set({ busy: false });
         setRestoredRunning(false);
         setModelNote((prev) => (prev.startsWith('上一轮还在跑') ? '' : prev));
-        patchLast((message) => ({ ...message, error: message.error || '已停止', done: true }));
+        patchLast((message) => normalizeReplyMessage({ ...message, error: message.error || '已停止', done: true }));
         void BUSY_HUB.tick?.();
       };
 
@@ -3699,6 +3815,10 @@ function menuIcon(name) {
           }
           if (message.thinking) lines.push('> 思考', ...String(message.thinking).split('\n').map((line) => `> ${line}`), '');
           lines.push(message.text || '', '');
+          if (message.replyIssue) {
+            const issue = message.replyIssue;
+            lines.push(`> ⚠ ${issue.title || '模型输出异常'}`, `> ${issue.message || ''}`, `> ${issue.hint || ''}`, '');
+          }
           if (message.error) lines.push(`> 错误：${message.error}`, '');
           if (message.cost) lines.push(`成本 ≈ $${Number(message.cost).toFixed(4)}`, '');
         }
@@ -3860,6 +3980,7 @@ function menuIcon(name) {
           ],
         }));
 
+        let sawDone = false;
         try {
           const controller = new AbortController();
           abortRef.current = controller;
@@ -3901,10 +4022,20 @@ function menuIcon(name) {
               // (mcode: the working directory changed, or it archived the session) —
               // forget it so the next send starts a fresh one.
               if (event.kind === 'session') store.patchThread((thread) => ({ ...thread, sessionId: event.id || null }));
-              else if (event.kind === 'text') patchLast((message) => ({
-                ...message,
-                text: message.text ? `${message.text}\n\n${event.text}` : event.text,
-              }));
+              else if (event.kind === 'text') patchLast((message) => {
+                // 服务端已统一拦截异常正文；这里再挡住迟到 chunk 与极端超长。
+                if (message.replyIssue) return message;
+                const text = message.text ? `${message.text}\n\n${event.text}` : event.text;
+                if (text.length > REPLY_GUARD_LIMITS.maxReplyChars) {
+                  return {
+                    ...message, text: '',
+                    replyIssue: makeUiReplyIssue('REPLY_TOO_LONG', text.length, {
+                      preview: `${text.slice(0, 1400)}\n\n…（中间未展开）…\n\n${text.slice(-500)}`,
+                    }),
+                  };
+                }
+                return { ...message, text };
+              });
               else if (event.kind === 'tool') patchLast((message) => ({
                 ...message,
                 tools: [...(message.tools || []), { name: event.name, detail: event.detail, args: event.args }],
@@ -3936,6 +4067,14 @@ function menuIcon(name) {
                   return { ...item, decided: event.allow ? 'allow' : (event.timedOut ? 'timeout' : 'deny') };
                 }),
               }));
+              else if (event.kind === 'output-guard') patchLast((message) => ({
+                ...message,
+                // 之前流出的片段由服务端明确撤回；工具过程/报错/产物仍保留。
+                text: '',
+                replyIssue: event.issue && typeof event.issue === 'object'
+                  ? event.issue
+                  : makeUiReplyIssue('REPLY_INCOMPLETE', 0),
+              }));
               else if (event.kind === 'error') patchLast((message) => ({ ...message, error: noteWriterConflict(event.text) }));
               else if (event.kind === 'result') patchLast((message) => ({
                 ...message,
@@ -3951,9 +4090,16 @@ function menuIcon(name) {
                   .filter((item) => item && typeof item.path === 'string')
                   .slice(0, 12),
               }));
-              else if (event.kind === 'done') patchLast((message) => ({ ...message, done: true, endedAt: Date.now() }));
+              else if (event.kind === 'done') {
+                sawDone = true;
+                patchLast((message) => ({ ...message, done: true, endedAt: Date.now() }));
+              }
             }
           }
+          if (!sawDone) patchLast((message) => ({
+            ...message,
+            error: message.error || '连接提前中断，这一轮没有收到完成确认',
+          }));
         } catch (error) {
           const aborted = Boolean(error) && error.name === 'AbortError';
           patchLast((message) => ({
@@ -3965,7 +4111,9 @@ function menuIcon(name) {
           abortRef.current = null;
           store.set({ busy: false });
           setRestoredRunning(false);
-          patchLast((message) => ({ ...message, done: true }));
+          // ★ 2026-12-27：正常流结束后再套一次本地保护（异常超长/重复可能来自旧服务端）；
+          // 断线、点停止或服务端报错时则把已经显示的半成品藏起，明确标为未完成。
+          patchLast((message) => normalizeReplyMessage({ ...message, done: true }));
           const pending = STORES[cli].get().queue || [];
           const next = pending[0];
           if (next) {
@@ -4004,7 +4152,11 @@ function menuIcon(name) {
       };
 
       const copyTurn = (index) => {
-        const text = STORES[cli].get().messages[index]?.text || '';
+        const message = STORES[cli].get().messages[index];
+        const issue = message?.replyIssue;
+        const text = message?.text || (issue
+          ? `${issue.title || '模型输出异常'}\n${issue.message || ''}\n${issue.hint || ''}`.trim()
+          : '');
         try {
           navigator.clipboard.writeText(text).then(
             () => setModelNote('已复制'),
@@ -4242,7 +4394,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v87'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v88'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,
@@ -4588,6 +4740,7 @@ function menuIcon(name) {
               message,
               live: index === messages.length - 1 && !message.done && busy,
             })),
+        message.replyIssue ? h(ReplyGuardBlock, { issue: message.replyIssue }) : null,
         message.error ? h(ErrBlock, { raw: message.error }) : null,
         message.notices?.length
           ? h('div', { className: 'ap-notice' }, message.notices.join(' · '))

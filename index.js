@@ -34,6 +34,7 @@ import {
   saveModel, deleteModel, saveSeatAssignment, ensureHubSeats, hubSeatToken, routerTokenEnv,
   readHubState, forgetSeatToken, hubBase,
 } from './hub-admin.js'
+import { createReplyGuard, reviewReplyText } from './reply-guard.js'
 
 // node-pty is a native addon installed into this package's own node_modules; it
 // is optional so a missing build degrades to "terminal tab unavailable" instead
@@ -1156,6 +1157,63 @@ function clipText(value, limit = 12000) {
  * @param send       panel event sink (`{kind, ...}`), same contract as the chat route
  * @param sendSession called with the session id (`mvs_…`) the run belongs to
  */
+function failureDetail(value) {
+  if (typeof value === 'string') return value.trim()
+  if (!value || typeof value !== 'object') return ''
+  return String(value.message ?? value.kind ?? value.type ?? value.reason ?? '').trim()
+}
+
+/**
+ * ★ 2026-12-27: `openclaw agent --json` 的故障可能仍带 payloads 文本。
+ * 退出码通常非 0，但不能只靠它：同时认顶层 ok:false/error、meta.error、
+ * meta.aborted 和明确的失败 stopReason，避免把失败轮最后一段文字铺成正常答复。
+ * 返回空串表示没有发现失败标记。
+ */
+export function openclawTurnFailure(payload) {
+  if (!payload || typeof payload !== 'object') return ''
+  const turn = payload.result && typeof payload.result === 'object' ? payload.result : payload
+  const meta = turn.meta && typeof turn.meta === 'object' ? turn.meta : {}
+  const badState = (value) => typeof value === 'string'
+    && ['error', 'failed', 'failure', 'timeout', 'timed_out', 'aborted', 'cancelled', 'in_flight'].includes(value.toLowerCase())
+  if (payload.ok === false || payload.error) {
+    const detail = failureDetail(payload.error)
+    return `OpenClaw 这一轮没有成功${detail ? `：${detail}` : ''}`
+  }
+  if (badState(payload.status)) return `OpenClaw 本轮状态为 ${payload.status}，没有正常完成`
+  if (badState(turn.status)) return `OpenClaw 本轮状态为 ${turn.status}，没有正常完成`
+  if (meta.aborted === true) return 'OpenClaw 这一轮在中途被中止，没有给出完整答复'
+  if (meta.error) {
+    const detail = failureDetail(meta.error)
+    return `OpenClaw 报告本轮未成功${detail ? `：${detail}` : ''}`
+  }
+  const stop = meta.stopReason ?? meta.agentMeta?.stopReason
+  if (typeof stop === 'string' && ['error', 'aborted', 'length', 'timeout', 'cancelled'].includes(stop.toLowerCase())) {
+    return `OpenClaw 本轮没有正常结束（stopReason: ${stop}）`
+  }
+  return ''
+}
+
+/**
+ * ★ 2026-12-27: 一次运行收尾时，共用保护层是否应把已展示的正文判为半成品。
+ * Claude/Codex/Pi/mcode 有明确的正常终结信号，不能只看退出码；另外三席
+ * 以 EOF 为完成，失败由非零退出、解析错误或载荷错误标记。纯函数便于回归。
+ */
+export function shouldQuarantineReply({ cli, code, sawResult = false, completedNormally = false, payloadFailure = '' }) {
+  if (payloadFailure) return true
+  if (code !== 0 && !sawResult) return true
+  return ['claude', 'codex', 'pi', 'mcode'].includes(cli) && !completedNormally
+}
+
+/** ★ 2026-12-27: Pi message_end 的错误判定（errorMessage 或异常 stopReason）。 */
+export function piMessageFailure(message) {
+  const stopReason = String(message?.stopReason ?? '')
+  const rawError = message?.errorMessage
+  if (rawError !== undefined && rawError !== null && String(rawError).trim()) return String(rawError).slice(0, 400)
+  if (stopReason === 'length') return 'Pi 达到输出长度上限，回复被截断'
+  if (stopReason === 'error' || stopReason === 'aborted') return `Pi 这一轮未正常结束（stopReason: ${stopReason}）`
+  return ''
+}
+
 export function createMcodeParser(send, sendSession = () => {}) {
   /** item id -> { type, body }: streamed deltas, used only when nothing completed. */
   const streamed = new Map()
@@ -1163,6 +1221,7 @@ export function createMcodeParser(send, sendSession = () => {}) {
   const toolsSent = new Set()
   let sentText = false
   let finished = false
+  let succeeded = false
 
   const emitText = (value) => {
     const body = String(value ?? '')
@@ -1263,6 +1322,7 @@ export function createMcodeParser(send, sendSession = () => {}) {
     if (type === 'exec.completed') {
       finished = true
       const result = event.result && typeof event.result === 'object' ? event.result : {}
+      succeeded = result.status === 'succeeded'
       const usage = result.usage && typeof result.usage === 'object' ? result.usage : {}
       // Verdict: an `output` body plus status === 'succeeded' (the route still
       // checks the exit code). Only fall back to `output` when no message item
@@ -1274,7 +1334,7 @@ export function createMcodeParser(send, sendSession = () => {}) {
       }
       send({
         kind: 'result',
-        ok: result.status === 'succeeded',
+        ok: succeeded,
         cost: null,
         turns: null,
         usage: {
@@ -1299,7 +1359,7 @@ export function createMcodeParser(send, sendSession = () => {}) {
     streamed.clear()
   }
 
-  return { line, flush, get finished() { return finished } }
+  return { line, flush, get finished() { return finished }, get succeeded() { return succeeded } }
 }
 
 /**
@@ -1449,7 +1509,17 @@ export function parseClaudeTranscript(text, limit = 600) {
     const body = texts.join('\n\n').trim()
     // A user entry that only carries tool_result has nothing to show.
     if (!body && tools.length === 0) continue
-    messages.push({ role: entry.type === 'user' ? 'user' : 'assistant', text: body, tools, done: true })
+    const role = entry.type === 'user' ? 'user' : 'assistant'
+    const issue = role === 'assistant' && body
+      ? reviewReplyText(body, { failed: entry.isApiErrorMessage === true })
+      : null
+    messages.push({
+      role,
+      text: issue ? '' : body,
+      tools,
+      done: true,
+      ...(issue ? { replyIssue: issue } : {}),
+    })
     if (messages.length >= limit) break
   }
   return messages
@@ -1588,11 +1658,16 @@ export function parseCodexTranscript(text, limit = 600) {
   const messages = []
   let pendingUser = null
   let assistantText = ''
-  const flush = (completed) => {
-    if (completed && pendingUser && assistantText.trim()) {
-      messages.push(pendingUser, { role: 'assistant', text: assistantText.trim(), done: true })
-    } else if (completed && !pendingUser && assistantText.trim()) {
-      messages.push({ role: 'assistant', text: assistantText.trim(), done: true })
+  const flush = (completed, failed = false) => {
+    if (completed && assistantText.trim()) {
+      if (pendingUser) messages.push(pendingUser)
+      const body = assistantText.trim()
+      const issue = reviewReplyText(body, { failed })
+      if (issue) {
+        messages.push({ role: 'assistant', text: '', done: true, replyIssue: issue })
+      } else {
+        messages.push({ role: 'assistant', text: body, done: true })
+      }
     }
     pendingUser = null
     assistantText = ''
@@ -1608,7 +1683,14 @@ export function parseCodexTranscript(text, limit = 600) {
     if (entry?.type !== 'event_msg') continue
     const payload = entry.payload ?? {}
     if (payload.type === 'task_started') { flush(false); continue }
-    if (payload.type === 'task_complete') { flush(true); continue }
+    if (payload.type === 'task_complete') {
+      // ★ task_complete 带 error 或 last_agent_message:null 时，本轮没有正常
+      // 完成。即使 CLI 已经落了一条 AgentMessage，也只能作为失败提示回放，
+      // 不能重新变回一条普通长回答（Codex max_output_tokens 事故的根因之一）。
+      const failed = Boolean(payload.error) || payload.last_agent_message === null
+      flush(true, failed)
+      continue
+    }
     if (payload.type !== 'item_completed') continue
     const item = payload.item ?? {}
     const raw = partsText(item.content).trim()
@@ -2588,9 +2670,34 @@ export function apply(ctx, rawConfig = {}) {
       learnPort(req)
       // The browser may abort mid-stream (the panel's Stop button): writing to a
       // closed socket must never surface as an unhandled stream error.
-      const send = (payload) => {
+      let replyGuard = null
+      const writeEvent = (payload) => {
         if (res.writableEnded || res.destroyed) return
         try { res.write(`data: ${JSON.stringify(payload)}\n\n`) } catch { /* client gone */ }
+      }
+      const emitGuardIssue = (issue) => {
+        if (!issue) return
+        replyGuard.reported = true
+        writeEvent({ kind: 'output-guard', issue })
+      }
+      // ★ 2026-12-27：七席的正文都从这里经过同一个长任务保护层。
+      // 重复退化/超长正文不铺给浏览器；失败轮已经流出的半成品用一条
+      // output-guard 事件收回，前端清空该气泡并显示警告卡。错误、工具、
+      // 产物事件照常传递，所以用户仍能看见真实完成的工作和原始报错。
+      const send = (payload) => {
+        if (!payload || typeof payload !== 'object' || !replyGuard) { writeEvent(payload); return }
+        if (payload.kind === 'text') {
+          const verdict = replyGuard.push(payload.text)
+          if (verdict.action === 'drop') return
+          if (verdict.action !== 'trip') writeEvent(payload)
+          if (verdict.newIssue) emitGuardIssue(verdict.issue)
+          return
+        }
+        if (payload.kind === 'error') replyGuard.markFailure(payload.text)
+        if (payload.kind === 'result' && payload.ok === false) {
+          replyGuard.markFailure(payload.error || 'the CLI reported an unsuccessful result')
+        }
+        writeEvent(payload)
       }
       if (req.method !== 'POST') {
         res.statusCode = 405
@@ -2620,6 +2727,8 @@ export function apply(ctx, rawConfig = {}) {
         res.end(JSON.stringify({ ok: false, error: 'cli must be claude, codex, hermes, pi, openclaw, opencode or mcode' }))
         return
       }
+      replyGuard = createReplyGuard(cli)
+      replyGuard.reported = false
       if (!prompt) {
         res.statusCode = 400
         res.setHeader('content-type', 'application/json')
@@ -3214,6 +3323,11 @@ export function apply(ctx, rawConfig = {}) {
       // on where it failed; keep a tail of stdout too so the reason is never lost.
       let mcodeRaw = ''
       let sawResult = false
+      // ★ 2026-12-27：有明确正常终结事件的那几席，不能把「进程碰巧退出 0」
+      // 当作答复完整。Claude/Codex/Pi/mcode 只有收到各自成功的收尾信号才算完成；
+      // 半途断掉但退出码为 0 时，共用输出保护层会把已流出的正文判成半成品。
+      let completedNormally = false
+      let payloadFailure = ''
       let stderrTail = ''
       // A turn must be finalized exactly once. Codex can emit turn.completed and
       // then keep the process alive (observed: resume of a long thread stayed at
@@ -3296,6 +3410,7 @@ export function apply(ctx, rawConfig = {}) {
           if (mcodeParser.line(line)) {
             // exec.completed 是 mcode 自己的「本轮结束」判定；不再等进程退出。
             sawResult = true
+            if (mcodeParser.succeeded) completedNormally = true
             completeTurn(0)
           }
           return
@@ -3357,7 +3472,11 @@ export function apply(ctx, rawConfig = {}) {
               .filter(Boolean)
               .join('\n\n')
             if (think) send({ kind: 'thinking', text: think.slice(0, 4000) })
-            if (event.message.errorMessage) send({ kind: 'error', text: String(event.message.errorMessage).slice(0, 400) })
+            // ★ 2026-12-27 协议审计：Pi 的 message.stopReason 还可能是 length /
+            // error / aborted（pi-ai StopReason）。以前只认 errorMessage；即使
+            // 被截断或中止，只要没带这个字段，半截正文就会当正常答复显示。
+            const piFailure = piMessageFailure(event.message)
+            if (piFailure) send({ kind: 'error', text: piFailure })
             const usage = event.message.usage
             if (usage) {
               send({
@@ -3374,6 +3493,11 @@ export function apply(ctx, rawConfig = {}) {
           }
           if (event.type === 'agent_settled') {
             // pi 本轮结束：关 stdin 让它自然退出；收尾与回收不再等它真的退出。
+            if (event.aborted === true) {
+              send({ kind: 'error', text: 'Pi 这一轮在中途被中止，没有给出完整答复' })
+            } else {
+              completedNormally = true
+            }
             completeTurn(0)
             return
           }
@@ -3438,9 +3562,20 @@ export function apply(ctx, rawConfig = {}) {
             // Usage rides along so the panel can show the same stats line the
             // host UI has: turns, tokens, cache hit rate, speed, cost.
             const usage = event.usage ?? {}
+            const failed = event.is_error === true
+            if (!failed) completedNormally = true
+            if (failed) {
+              const detail = typeof event.result === 'string' && event.result.trim()
+                ? event.result
+                : (Array.isArray(event.errors) && event.errors.length
+                  ? event.errors.map((item) => typeof item === 'string' ? item : (item?.message ?? '')).filter(Boolean).join('\n')
+                  : (event.subtype ? `Claude Code reported: ${event.subtype}` : 'Claude Code reported an unsuccessful result'))
+              send({ kind: 'error', text: String(detail || 'Claude Code reported an unsuccessful result').slice(0, 400) })
+            }
             send({
               kind: 'result',
-              ok: event.is_error !== true,
+              ok: !failed,
+              ...(failed ? { error: String(event.result || event.subtype || 'Claude Code failed').slice(0, 400) } : {}),
               cost: event.total_cost_usd ?? null,
               turns: event.num_turns ?? null,
               usage: {
@@ -3497,6 +3632,7 @@ export function apply(ctx, rawConfig = {}) {
             // The final agent_message was already sent by item.completed above.
             // This event is Codex's own verdict that the turn is over.
             sawResult = true
+            completedNormally = true
             endInput()
             finalizeTurn?.(0, false)
             // Normally the process exits immediately after turn.completed. If it
@@ -3576,13 +3712,18 @@ export function apply(ctx, rawConfig = {}) {
       }
 
       child.on('error', (error) => {
-        finalized = true
-        disarmIdle()
-        cleanupImages()
-        release()
         send({ kind: 'error', text: error.message })
-        send({ kind: 'done' })
-        res.end()
+        // ★ 2026-12-27：启动失败也必须经过同一收尾/输出保护层。以前这里直接
+        // 发 done + end，绕过 replyGuard.finish；若之前已有流式正文，会留下半成品。
+        if (typeof finalizeTurn === 'function') finalizeTurn(1, false)
+        else {
+          finalized = true
+          disarmIdle()
+          cleanupImages()
+          release()
+          writeEvent({ kind: 'done', code: 1 })
+          res.end()
+        }
       })
       finalizeTurn = (code, flushPending = true) => {
         if (finalized) return
@@ -3600,7 +3741,13 @@ export function apply(ctx, rawConfig = {}) {
             // Embedded (--local) puts the turn at the top level; a turn that ran
             // through the gateway wraps it in result.
             const turn = payload.result ?? payload
-            const text = (Array.isArray(turn.payloads) ? turn.payloads : [])
+            payloadFailure = openclawTurnFailure(payload)
+            // 长任务交出子任务时，最终答复可能在 followUpPayloads；一起呈现，
+            // 不能只显示最初那句「已交给子任务」的确认。
+            const followUps = Array.isArray(payload.followUpPayloads)
+              ? payload.followUpPayloads
+              : (Array.isArray(turn.followUpPayloads) ? turn.followUpPayloads : [])
+            const text = [...(Array.isArray(turn.payloads) ? turn.payloads : []), ...followUps]
               .map((part) => (typeof part?.text === 'string' ? part.text : ''))
               .filter(Boolean)
               .join('\n')
@@ -3608,6 +3755,7 @@ export function apply(ctx, rawConfig = {}) {
             const agentMeta = meta.agentMeta ?? {}
             if (agentMeta.sessionId) sendSession(agentMeta.sessionId)
             if (text) send({ kind: 'text', text })
+            if (payloadFailure) send({ kind: 'error', text: payloadFailure.slice(0, 400) })
             if (meta.durationMs) {
               send({
                 kind: 'usage',
@@ -3644,7 +3792,9 @@ export function apply(ctx, rawConfig = {}) {
           .slice(-5)
           .map((line) => (cli === 'mcode' ? line.slice(0, 300) : line))
           .join('\n')
-        if (code !== 0 && !sawResult) {
+        if (payloadFailure) {
+          stat.lastError = String(payloadFailure).slice(0, 160)
+        } else if (code !== 0 && !sawResult) {
           const friendly = friendlyCliFailure(failureText) || friendlyCliFailure(rawOut)
           stat.lastError = String(friendly || `exit ${code}`).slice(0, 160)
           // A bare "exit 1" with no stderr is almost never the CLI's own verdict:
@@ -3659,6 +3809,15 @@ export function apply(ctx, rawConfig = {}) {
         } else {
           stat.lastError = null
         }
+        // ★ Final verdict for the shared reply guard. A parser may only notice
+        // failure at EOF or from a non-zero exit code, after text chunks have
+        // already gone out. That is why the final check happens here, once,
+        // before `done`: the client receives output-guard and replaces what it
+        // showed with a clear "not a final answer" card.
+        const guardResult = replyGuard?.finish({
+          failed: shouldQuarantineReply({ cli, code, sawResult, completedNormally, payloadFailure }),
+        })
+        if (guardResult?.newIssue && !replyGuard.reported) emitGuardIssue(guardResult.issue)
         // 本轮产物（2026-12-16）：「交付物点开就能看」——这一轮在 agent 工作目录里新写/改过的文件
         // 自动作为卡片发给客户端（不必等 agent 在回答里写出绝对路径）。
         try {
@@ -3806,16 +3965,23 @@ export function apply(ctx, rawConfig = {}) {
     const tools = []
     let usage = null
     let doneCode = null
+    let replyIssue = null
     for (const event of events) {
       if (event.kind === 'session') sessionId = event.id || null
-      else if (event.kind === 'text' && event.text) text = text ? `${text}\n\n${event.text}` : event.text
       else if (event.kind === 'tool') tools.push({ name: event.name, detail: event.detail })
       else if (event.kind === 'error') errors.push(String(event.text || ''))
       else if (event.kind === 'usage') usage = event.usage || null
       else if (event.kind === 'done') doneCode = event.code ?? 0
+      else if (event.kind === 'output-guard' && event.issue) {
+        // 飞书与浏览器走同一执行链：绝不把刚流出的异常长文再拼到出站消息里。
+        replyIssue = event.issue
+        text = `${event.issue.title}\n${event.issue.message}\n${event.issue.hint}`
+      }
+      // output-guard 之后的迟到正文一律丢弃（正常后端已不再发）。
+      else if (event.kind === 'text' && event.text && !replyIssue) text = text ? `${text}\n\n${event.text}` : event.text
     }
     if (thrown) errors.push(String(thrown?.message ?? thrown))
-    return { text, errors, sessionId, tools, usage, doneCode: doneCode ?? (thrown ? 1 : 0), events }
+    return { text, errors, sessionId, tools, usage, ...(replyIssue ? { replyIssue } : {}), doneCode: doneCode ?? (thrown ? 1 : 0), events }
   }
 
   // 内置飞书桥：只对飞书入站回合回发飞书；电脑端消息只通过 shared-threads 同步到本机 UI。
