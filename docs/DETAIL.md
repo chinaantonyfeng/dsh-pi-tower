@@ -3,7 +3,7 @@
 > 一个 DSH 插件，把本机的 **7 个 CLI agent** 收进同一个界面：统一对话、统一终端、统一放行、统一续飞。
 > 它**不自研 agent 能力** —— 只做接入与呈现。你配的仍然是各家 CLI 自己的模型与权限。
 
-版本：`1.88.0`（UI 迭代号 `v88`）。
+版本：`1.88.1`（UI 迭代号 `v89`）。
 
 ---
 
@@ -30,6 +30,12 @@
 | MiniMax Code | `exec.completed.result.status === "succeeded"` | 非成功状态、错误文本、`result.ok:false`、非零退出；未收到 `exec.completed` 时最后 `flush` 的增量只算半成品，不当最终答复 |
 
 **已知边界**：重复判定是低多样性启发式，不是语义审查；只影响派塔台及内置飞书的显示，不阻止 CLI 自己落盘会话，也不改上游服务。对 Hermes/OpenCode 这类没有独立正常终结信号的协议，极短、内容正常、无错误标记且退出码 0 的不完整文字仍无法绝对识别。1.88.0 通过合成异常/正常样本、七席统一策略、协议与源契约、客户端实际函数块回归；未做真实七家超长任务实机压力验收。
+
+## 短消息气泡不再无谓折行（1.88.1）
+
+- **现象**：派塔台自己的短消息没有换行符，却被提前折成两行，看着像分了两层；不是消息重复、合并或数据内容问题。
+- **原因与修复**：旧样式把过窄的 `max-width:78%` 直接放在按内容收缩的气泡 `.ap-bubble.is-user` 上，百分比与 flex 收缩叠加，连 40 字左右的单行也提前折行；把子气泡简单改成 92% 仍会因同样的内在宽度收缩而提前断行。现把唯一的 **92% 上限放到父列 `.ap-turn.is-user .ap-col`**（它的父级有确定宽度），气泡自身为 `width:auto;max-width:100%`：短句按单行自然宽度，超过父列上限后才自然折行，并保留左侧留白。只改用户气泡宽度，不动消息原文、合并去重、右对齐、颜色、圆角、内边距、助手画布或任何会话数据。
+- **验证**：用真实客户端提取的样式和用户气泡 DOM，在本机 Edge 无头浏览器实测（文字 13px）。同一句 43 字消息：仅改气泡 92% 时为 517px、2 行；最终把上限放在父列后为 534px、**1 行**（消息列宽 832px / 711px 两种都成立）。640px 窄窗口里的三倍长消息正确折为 5 行、无横向溢出。新增 `tests/user-bubble-style.test.mjs` 锁定父列 92% 上限、气泡自适应与自然换行、不重复渲染用户气泡，以及版本/徽标一致。
 
 ## 名字的由来
 
@@ -139,7 +145,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 
 1. **路径自发现（`discover.js`）**：**发布包里不写任何一台机器的路径**（内置默认全为空）。配置里写的路径在这台机器上不存在时，面板自己去 **PATH → npm 全局目录 → 常见安装位置** 找；工作目录不存在时回落到共享目录 / 面板进程目录 / 用户主目录，并在体检里如实标出「来源」。npm 的 `.cmd` shim 不能被现代 Node 直接 spawn，面板会解析出它真正运行的入口（`.exe` 直接跑，`.js` 用 Node 跑；终端页签一律用真 `node.exe`，mcode 因原生模块也必须用真 `node.exe`）。**只读探测，不写任何一家的内部配置。** 设 `autoDiscover: false` 可关掉；`extraSearchDirs` 可补自定义安装位置（按目录找可执行文件，按 npm 前缀找包内入口）。
 2. **随插件发三份技能到 `~/.dsh/skills/`**（DSH 的用户级技能目录，安装清单 `BUNDLED_SKILLS`）：
-   - `pi-tower/SKILL.md`：主手册（v1.88.0）——自检、装/升七席 CLI、直连方式逐家配置与验证、新版模型枢纽总览/七席升级提示入口、旧文件备份与边界；跨技能入口把专项任务路由到后两份。
+   - `pi-tower/SKILL.md`：主手册（v1.88.1）——自检、装/升七席 CLI、直连方式逐家配置与验证、新版模型枢纽总览/七席升级提示入口、旧文件备份与边界；跨技能入口把专项任务路由到后两份。
    - `pi-tower-model-hub/SKILL.md`：模型枢纽专项——apihub 从零装（Go 1.27+、默认 `~/.apihub`、127.0.0.1:3111）、启动与自启、`ai_panel_setup` 写网关地址/管理令牌路径、由用户亲手录入上游 API key、模型池/席位分配/应用同步、用量口径与故障表。
    - `pi-tower-feishu/SKILL.md`：内置飞书专项——五席范围、扫码创建/手动凭据、首次私聊白名单、同会话与两端边界、富文本分段与降级、Claude 三按钮审批卡/审批方式、旧机器人补权限、脱敏排障。
    启用时逐个写入，升级覆盖有变化的文件；停用插件时只删除仍与插件写入内容一致的文件（用户改过就留着），且只移除空目录。三份都随 `package.json.files` 的 `skills` 目录发布。
@@ -196,7 +202,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 - **Claude 审批卡片与事件回传**：`runHeadlessChat(cli, payload, hooks)` 用 `StringDecoder` 流式解析合成 SSE，遇 `session` 调 `hooks.onSession`，遇 `approval` 把事件交给 `hooks.onApproval`（返回 Promise<'allow'|'deny'|'allow_all'>），结果交 `resolveApproval(id, decision)` 唤醒审批 MCP 的挂起调用，遇 `approval-end` 通知 `hooks.onApprovalEnd`。`resolveApproval` 仅在 `'allow_all'` 时调 `markApprovalAllowAll(turnId)`：置 `turn.allowAll`、按 `turn.sessionId` 加入进程内 `AUTO_ALLOW_CLAUDE_SESSIONS`（仅当轮尚未拿到 sessionId 时先记 allowAll，后续 sendSession 到达再入集合），并把同一轮其它 `APPROVAL_CALLS` 建 entry 标记 `autoApproved` 后一起 resolve；之后同一 session 的 `tools/call` 直接返回 allow，不再发 approval 事件。卸载插件时清空该集合与 APPROVAL_TURNS。`ask` 模式下 Claude 不传 `permission`，保留默认审批 + guardrails；`full` 模式 `feishuTurnPermission` 返回 `bypassPermissions`，index.js 此时不挂审批 MCP。
 - **飞书审批卡片**：`buildFeishuApprovalCard` 生成 interactive 卡片（`config.update_multi:true`、header、工具/操作/会话/参数预览、三按钮）。按钮 value 为 `{kind:'pitower_approval', token, decision:'allow'|'deny'|'allow_all'}`，token 是一次性随机 UUID，不暴露内部审批 id。`requestFeishuApproval` 生成卡片并返回 Promise；发送失败立即按拒绝并给聊天发提示，不让 CLI 干等。`pendingApprovals`（token→记录）/`pendingByApproval`（内部审批 id→记录）/`seenCardClicks` 保存在内存；`settlePendingApproval` 只结算一次、删映射、resolve Promise 并调用 `client.im.v1.message.patch` 原地把卡片换成结果状态（已允许/已拒绝/已全部允许/已超时/自动放行），`finishFeishuApproval` 处理 `approval-end` 的超时与 `auto:true`。`startRuntime` 的 `EventDispatcher` 额外注册 `card.action.trigger`，`handleCardAction` 校验 `action.value.kind/token/decision`、操作者在 `allowedOpenIds`、cli/chatId/messageId 与 pending 一致、`event_id` 去重，再按 allow/deny/allow_all 结算并返回 `{toast}`；`stopRuntime` 会把该 runtime 的 pending 审批按拒绝结算。其他四席不接审批回调，`FEISHU_UNATTENDED_PERMISSION` 固定 codex/opencode/mcode 为 `full`、pi 为 `trust`。
 - **Claude 审批方式设置**：`FEISHU_CLAUDE_APPROVAL_MODES=['ask','full']`，`approvalMode` 存 `~/.dsh/ai-panel-im.json` 的 Claude 配置，默认 `ask`。`saveSeat` 只接受合法值且修改不重启长连接、不动凭据/白名单；`clearSecret` 时重置 `ask`。`seatStatus` 返回归一后的 `approvalMode`（其他四席固定 `full` 仅作说明）。`executeTurn` 每轮读取 `feishuTurnPermission(cli, config.seats[cli])`，所以保存后下一轮飞书消息即按新方式执行。
-- **界面**：每个支持席位右上角「飞书」打开配置抽屉（600px 渐变头图、卖点卡、大号飞书蓝渐变扫码主按钮、220px 二维码、手动凭据折叠、停用/清空/刷新、扫码补开飞书权限）；Claude 抽屉另有「Claude 审批方式」下拉（每次审批默认 / 全部放行慎用）与独立「保存审批方式」按钮。抽屉是五席共用的：通用提示不点名 Claude，只有 Claude 自身抽屉说明审批卡需求，其他四席各自说明按直接放行执行、无审批卡，权限修复按钮统一叫「扫码补开飞书权限」。原生下拉在深色界面必须显式设深色背景、浅色文字、`color-scheme: dark`，并给 option 同样配色（见 `.ap-approval-mode`）。历史线程列表带「飞书」蓝徽标，共享线程内每条消息标来源（飞书 / 电脑端）。面板版本徽标当前 `v88`（1.88.0 新增七席统一异常输出保护；1.87.2 的产物预览安全关闭继续保留）。
+- **界面**：每个支持席位右上角「飞书」打开配置抽屉（600px 渐变头图、卖点卡、大号飞书蓝渐变扫码主按钮、220px 二维码、手动凭据折叠、停用/清空/刷新、扫码补开飞书权限）；Claude 抽屉另有「Claude 审批方式」下拉（每次审批默认 / 全部放行慎用）与独立「保存审批方式」按钮。抽屉是五席共用的：通用提示不点名 Claude，只有 Claude 自身抽屉说明审批卡需求，其他四席各自说明按直接放行执行、无审批卡，权限修复按钮统一叫「扫码补开飞书权限」。原生下拉在深色界面必须显式设深色背景、浅色文字、`color-scheme: dark`，并给 option 同样配色（见 `.ap-approval-mode`）。历史线程列表带「飞书」蓝徽标，共享线程内每条消息标来源（飞书 / 电脑端）。面板版本徽标当前 `v89`（1.88.1 修复用户短消息气泡无谓折行；1.88.0 七席统一异常输出保护、1.87.2 产物预览安全关闭继续保留）。
 - **HTTP 接口**（都走宿主正常鉴权）：`GET/POST /dsh-ai-panel/im`（action: status / save / disable / clear / qr-start / qr-cancel / qr-repair-typing；响应永不包含 App Secret）；`GET/POST /dsh-ai-panel/shared-threads`（按 cli 拉取/合并共享线程，只接受电脑端来源的追加与更新，飞书来源以服务端为准）。
 - **边界**：App Secret 只在服务端读取；不写其他 CLI 配置；不把飞书线程写入 localStorage 以外的外部位置；不在电脑端回合调用飞书 API；飞书入站不新建浏览器线程，只更新服务端共享线程。
 

@@ -1955,10 +1955,14 @@ function menuIcon(name) {
 .ap-home-bad{font-size:11.5px;line-height:1.6;color:#fca5a5}
 .ap-turn{display:flex}
 .ap-col{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:100%}
-.ap-turn.is-user .ap-col{align-items:flex-end}
+/* ★ 2026-12-27：用户消息的宽度上限必须放在父列上。把百分比 max-width 直接放在
+   自适应内容宽度的气泡上，浏览器会按这个百分比重新约束内容宽度，短句也会提前折行。
+   父列上限 92%，气泡 max-width:100% 且保持 width:auto：先按单行自然宽度，
+   超过父列才自然折行；仍保留左侧留白。 */
+.ap-turn.is-user .ap-col{align-items:flex-end;max-width:92%}
 .ap-turn.is-user{justify-content:flex-end}
 .ap-bubble{border-radius:12px;padding:10px 13px;font-size:13px;line-height:1.68;word-break:break-word;overflow-wrap:anywhere}
-.ap-bubble.is-user{max-width:86%;background:var(--ap-tint-soft);border:1px solid var(--ap-tint-line);white-space:pre-wrap}
+.ap-bubble.is-user{background:var(--ap-tint-soft);border:1px solid var(--ap-tint-line);white-space:pre-wrap}
 .ap-bubble.is-assistant{max-width:93%;background:var(--dsw-bg-surface,rgba(127,127,127,.06));border:1px solid var(--dsw-border,rgba(127,127,127,.2))}
 .ap-act{display:flex;flex-direction:column;gap:6px;margin:0 0 10px}
 .ap-act-head{display:flex;align-items:center;gap:6px;width:100%;padding:4px 8px;border:1px solid var(--dsw-border,rgba(127,127,127,.18));border-radius:8px;background:rgba(127,127,127,.07);color:var(--dsw-text-secondary,#94a3b8);font:inherit;font-size:11.5px;cursor:pointer;text-align:left}
@@ -2098,7 +2102,8 @@ function menuIcon(name) {
 /* Structure: the assistant answers on the canvas (official-app style); only a
    user turn gets a card. The right rail is the panel's own detail column. */
 .ap-bubble.is-assistant{background:transparent;border:none;border-radius:0;padding:2px 0;max-width:100%;font-size:13.5px;line-height:1.72}
-.ap-bubble.is-user{max-width:78%;border-radius:14px;padding:9px 13px}
+/* 气泡自身不设窄的百分比上限；宽度由父列的 92% 上限约束，见上方注释。 */
+.ap-bubble.is-user{max-width:100%;border-radius:14px;padding:9px 13px}
 .ap-main{flex:1 1 auto;min-width:0;display:flex;min-height:0}
 .ap-rail{flex:0 0 286px;min-width:0;border-left:1px solid var(--dsw-border,rgba(127,127,127,.22));padding:14px;overflow:auto;display:flex;flex-direction:column;gap:12px;background:rgba(127,127,127,.03)}
 .ap-rail-title{font-size:10.5px;letter-spacing:.08em;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -4394,7 +4399,7 @@ function menuIcon(name) {
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
         h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v88'),
+        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v89'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,
