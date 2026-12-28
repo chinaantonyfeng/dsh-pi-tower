@@ -49,6 +49,22 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Pi TOWER's fixed brand mark (brand/pi-tower-logo-80.png, 2026-12-28):
+     * a silver-blue terminal window with a warm orange prompt and mint cursor
+     * on a deep navy tile. Embedded as a data URI so every seat shows the same
+     * official mark with no extra request and no dependency on icon.svg.
+     */
+    const PI_TOWER_LOGO_SRC = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQCAYAAACOEfKtAAAgKUlEQVR42q19a7BlxXXet7p7n3Pua2buzDAMA+L9hgEKhJAE0ghRyLLRY2Q0VjkiUTmxYpyS/MOpuBwnCqEiO4mVpKLESilKJXqUE4GILUuAhIRlBSLACA/jETCI92uGed73ufc8dvda+bF7793de98JFedSl7n3PPrsvXo9v/WtvoS3/kXYtUvjoYds+OCll+7pHO2OtiI3G8RYJawVyArQ8a8Y1wsQCQCICBXPj0E5if8R6ITPAUS5iAiV7wu/qtcJE8gKEUnxWPnViT47/HwAyITWIGvHj/7swdXoRbt2GTz0kAMgb00ob+Vrzx6Ne+5x5a+br9z9Dsu4GaB3AnIREW0FaBIiSoo1/Z1QcB0EgVSPUCEFQJGUj0OKOywvSoIVSARCVLwHAJWvIpBUHyL147WgAaLoSkAiAMYQzAHqJSF6zJB8f2H/zseAO7ntnv9fBUjAHQTcyadecfPUQKY/BaK/R6CroU1xM8LVTUG8+IgAScUHSLCpVImHElFV4gwEWYqIYsUgAlUbQ/51hcBKUdarxSpVfQJpiFIAW4jwUxD812yw9tX5Fx9YBu5QwJ1yMm08iQDvUOVubNi5+1eJ9OdIm0vADBErEHIAE0BEAEl1QSCUtkQUaUCtJ5UKRo+DQlFSvSmVUGKRV5/YuEEqTEBKvW+5ayn0GlJ8AgialCYoDTj7MhPuWNn/J3+cyuKtCdCr7+w1ezZy7r4kynwSYJBzlgAlBFXtYal1ic4Ud0uBbpC3nORTJTB6Kl9ZG7I0LlS8PCl1isEGUKK/oeb7F6HelPppYQiYtDaiNODyb4nt/+bygR/Or2fStJ7wNu685VymzreV7lwBO3aFDyaV3pT4Cy99j4j4m5PglslfemzQtaPz7600I/RnEht96CYKZQ+M1f9can7iT5E4jNA3JzfFIAh0R7Mb/xwYfnTlZ99/vk2I1Ga2Gy7bfZ5o9RdKmTPh8hygDBQ440iRktCQCrTSiFCggTYERivhGqWPI/GSjYUkqTuM9qIUbH2H3mCDz5f4SdRaWX2xWNHGCLtDgL1p5anvPpeaM6UBY+POFzYyDR4hZS4hZy0RGUHqwALvk5oRao+I6LooNsE6isYRV9ivQbEmSuoji8+rfO26phUKSmr/2HTI/rr9BpYuUmChjRFxL4oy7+7/9T0n/BsYAFRgugq4k1kGX1W6cwlZawExUjpxQRVZa92S2slXNxO/HixN7WvxhVSuFRmd+BxFot2IhBeuLOXjUv8n3s34tZkkeG2LDkXXRiAiA5dbpbLzyY3/GIBgz57qTTr0ezOX775NZd1/DDu2RGSSLDRYt9jFUtG8dbebBsUOnQLNLd5TBxcJTb5eMNBqqj8PdUgWULy5lUJRu1qGFlDGryp0UdOzESmwy5XpXtg75YLDox//6V9hzx6NAwcq54LN7/jkTL62dkBpvYOYBVRrZ63RAiiK4htJmuFJ2wUAYJCU5kNx0isSW1LD5JLMUGJfJeH/kjWkkQHWaX69z8H64ToSJEEiDKUA4ROE/OKlp+5fLEx41y4NQNza6q+T6ZwOZgfU0VaCixBVCysM/1JGRSKAVKWl8WZSUUkQIFSnECLwj1MVXcPHWfnnoeqIGawtgS+tlJ0ocddUf4dZpjdnKrW9jDQKcdoDAIoURFhlvW1C2W8AEOzapYsVr/n7ZsP4+NOkzAXEVsI8r05DJPBVSfUQ2BOBI1cmlSkRQJxEZiQVCIJHC82rIqrEgpKGYvmrJAKkTpkkTNAlzgokSuT95qL2kaUYAvtiIkPM9qWVzuuXYu9eqwDIzPDotaSyC8FWhEgVF43KKcMntxSovxSi8v6HqkBS1/OF0JSEEc7Lu7F2WdSWa0VxxL9VkgTc+06py7zSF0JiwxXxMVOC+jg0sbSekeJa6uBTXYcCW1HanD87PPtaAKK8j7wJSiNUkapq8JEpdNRhQKDUQxMKDyBhNuNvSKhy4BT5OqqESlInzZEwA90ULq+PykhZ3TRJkmz6xyhQ2RLIaFwfFdbSDFAU+jNWSoMVfwAAjHcR15fepa1spsRh13hIG25SPKOUBpEEyiSBIvoo7tcWruNvnNqU+Sx739qEBcTXllIGIghUVTfXQc4x18l0VTo2a/DKfUQJe3hdQiwMAO8CADr//M92j00cfJaUOQfCDCm0MjUXgOvyKUhCoyxKEZRSGI8tVgdDiHNQREndGsBRVNf1pQesq0Dv7Cl4rq0+pjIdLYJB6Te9N4azDkoRJiZ66HQ7YMdVlSJpLRCU5YlyhuUpg7QC25dOd+ZSs7jx4GYZ02wd/QOfJamGURIA6mhqtMJ4nKPfX8EZO7biA++9CldefiFOP20bjNYtIEJ946lwQxdVgw2BeyMJHy60TwQsEmmvdYxDh4/jwHMvY9/PnsMbh+cwOTWJbsfAMcf34aslCdPOxLKECOT9EBNmjwObaesVuy8cQ+0nqB6Ei22MHGq9NZKGdq8b2misLK9i2+YZ/Oav7catv/g+nHrKFjAI1nL1PvY3KRAw+5sOEk1mqYQqInD+X2EBSxHdHXP1s0i9TinA4vVcBQCtFbRR6K/08fBj+/D1u76Hw8cXsWHDFKx1UEH9HqU9ghZkyUcCIoLIyDCuotmdH93J0E8KkaFGEpzsANBAfLVRmJ9fxI3vugJf/P3fxpmnn4a5+RWsDUcQEShSIEJ9cxCwAMKFFjH5tIf945XA6m8pngAzw4XCK3/mWHjVzyKwzoEdIzMG207ZhHw8wr/64tfxo0f+GrObNoKtjcsXX/7VBUCABnnTJ0UQYUdsr9a9bRduB6nbyacvqU8IS7Eqj/JmnhmD+YUl3PqL1+Nr/+Fz0KaDY3OLAIBer4vMaDA7MDNE2N9gAJKCa7tkCYJJnTpFqQQARQRF8N/FDSpfHWkqAohWBK0UMq3Q7WTQSiG3FnPzy7BO8PGPvB+LC0vY+7PnMDU16QGMMppQBG9S6XslKPOK+xcFfNkQKakqAUlKstCak/pfa4WllVXccO1l+NK//h2s9McYjkeY7PVg8zGefHI/Hn1iP1589RCGw5HH6EqcLvZVIIC5DgRNrLROsguNJu/vSqGXhYaKEOdMK5z5ttNw+WUX4rQd2yHIMByP8ewLb+AffuY2nJhbxMNPPIMN05Nw7KLkm6otrAUgKDavcuFiqDBhMk8CZMIkpQ04LsskBQILoIlx/3//As44bTuWV1bR7XUxNzeHr3z1W/j2Az/B/PJaEzJCE+pqhlQ00xpBE4RNfXVQxhVOtfBtW2ZncMvN78YHP/BeEGmMxjm63Q42TXXxd37r8xiOHTRRA9WWqiKpo3vxgAJYrIK92oCUtPVMJEg3JPqt0L6F+UV89u/uxkUXnIODB4+hN9HF4tIiPv+F/4x7f/gYupNTmJqerPK+tNiP9ooSWFSS/DkFTsNcMUh5hGLYvqyb+8Mc37jrASwsreCTn/gItNZYWu7jlC0b8YkP34g/+tp3sGV2I6yzQU9MyrKiBd/0EiElRQ83gBwaGEDpOIPHrXWYnuzil3/pfVheXoM2GkoR/sdd38W9P3gEUxtnkGkNcQLHhfNndnDCxe+Oi8fE/8sMxwzHDs5xHaGZi7yN69dx8Di74n3Mrl7XMZwr/W7xWq00pjbM4N4HHsFPHnkcnUwjMxpvHpnDTe+9Fls2TsP6nDXaGGoqFUkYX5gUxAQlBVHQ8IsEX75IAVgbDHH5RWfh/HPehn5/DVknw2uvH8Sffu9hmF6hdRyCqiGALUmXrMIEQwVt1jpUN/IqYIES6Itau2ZFZCYRmE4H9//gJ1jtr0IphdX+GmZmpnHJBW/D2nBUC7DVOpra7xHpcRPVDWGPAAIqk81xbnHx+Weh0+kgdxZGKTz19PM4eHQe3W5W9yMgIGJosjDKIVMORjloxVAlClvCXw2EpnZsUomP4no27bqkKLNI1eZgZnQ7GQ4dm8frbxxGZgycY+S5w3lnnwGb2zr/k8AnUwDiSrO0VYUPDF2xrNOwowrHgzC2b9tS5HKuiIRvvHkU1nJRh3p/p5UgUw4dLehpoKsFPS3oaIbRhWAJrsryJfQVQU5KofwimJQiSC16HVFDfUgp5FZw7MQClI/kY2uxbevmGMqnwBKkbg+0KZqp7F1RlG9RGBCrXVa+jU7odjpFlGOBZYdxntdmRwAphlaMjgK6GugYQBPBOcHYAbkAuQOsOFgWcIkZVnlYGRik2OegxpNI3ZobHbZGpSWbEGHfLyn8pVKqgWBI4r7QqI+LIGKQ0B9KFZU0P6CYZiFF4gYLhqPCz5Sao8iBiGEImDTAdAawzaEh0EaDehr9EWOgFMbOC9yVtSwlXbLUtSAATpvZUJntl8AohR07T0UpTbCsWEqkJmosNqv+ckvLHqOArBgIF0YjEoMJjZ4r1XBQ+cEEsCIf7qXOo4RhwOgpwpQWTCmHPTftwDlnbsSPHz+EJ55fxNaJDvpjh5WcAFsW/6pQaqKAQdDi0CWJjFEZFrSFAuFVjaiAAFBGdwn5PVFqFLtDH8CqwoTElJ23GicnSa+V4lakJGwKKx7pKnoWDIEigSGFCQOwHeMzu8/GbbdeBOQOH7l2C7527wu4+6E3kXU76BpgYQis5cAIAltGakICyibwEuL+dNFN9Z2wmL3R6GUrRWCW6jvkRqWbRXHXIWwSknBp/IRwiapb0GhWS9xpE+eK/C2BkahEiUGY7inceOVW2OUBhvN9KDvGr//yufjnt52DHZMOPTicMkGY6QATWpAZgVEOqvJ/QXUhLRyrwJQpTNRbWEgVoYkIwlzlqE0FjzHLGmmWBplBJS0tihgtaXcLQYQTgStbDSV8lFQURIK1XLDv+aMwnSG0G0JGa8gXFnH9zhl84dNn47ozDciOsbknmM4EXQUYAyhiqNLXNaoVtDAgArIQxTlkGme00nVCzoyYqFJrsAQqFbElJMoDO0URFOpv2F4MKy+qI2AJZDIzGBzzhfxyYycgZfBvv3MID/74dWTZEOTWoPIB8sUVnLFR8Ad/+1Tcdl0PXcmxocOYyRw6AAwVOSQFXbJmk5zWoflQWtYHj4mHo0oIrPZOnNLtgnRJGjQ5KfNAG0quzcM0SrsylxBfctWNnTrxtQKMHJAzoZ8b/Iv/eRz/5btvgt0QmobQdgTXX0Nmh/gHt2zC526ZwiZjMaEFE5qhFaAVN51gWJL4Zj/FeplyMJP8TaCoAG/LMrHKIyPwomXHAp4nEQGGydRc5rKFRa18zGYrsAQ8kUBUBPZoTc7AmgU6Cpie1Lj7p2t4/dgQv3HjJHZsVCBX5GL5QHDTVRnsSOP37rfomg4GTpCHcHuiaRHc39IjLvUhxDBKyggR1fVyEEQqbxHQ41oEEfFrFYTrZgeo/UKkro0bJGYnEMdRk6hAkgjCBHaC3AlGVjDdIzz2co5/c+8i1vpDgHOIy6FcDrvYx3WnW2zqFUhzKSwlSQEnNchKaXUQ9Qzr1iUl7SyUiHiAZFd+v6Qtt+xJ2UWsJG19Ih0yOWPOXhC/E25d0Z8SCDuwCJQ2Ue5f6olSKEo6TVhcZVy9nfFbN3YwoXLIuECk2TI6Uzn2vS5YGGVBs6jpyiQkQ6zLUJaKP42wz4yaPkJA1H8BBZhnUDtUhNGgMqv9Mpd5YJiOSjsTmGICkACwzLDeGStVAANSZ5wwGugoRlcJRiPBJy4X3H4DYSIbw44Zwg4aDp2M8b/2a/zhTzpwRBhZguOIdFCzYaXFuYk0cMOqXij5LxErzOeB4qIoXHovqsjrieZSjP6KYSoA1WqCIGAfUxyN6kZ/zYxyFZbnqr5pscEMQ4KO8iACMX77nWN8/EoLa4HRWAHC6Koxxhb4b4/18M0DHQxEY8wKQ1ZwRcYLUhrEhXpQSUwKNS/4tcQPpKSaJPTgMI9kKbBFV6ZgAclEWhkXgTmo2hRMHZ3CvCmh00alTN0UYmZYZ+Ecg6qCvEhpFBG6usj0P3PNEB+/cg2Dftk4Z/Q6Fq8dN/h3j2/AE8c6gCKs5AZ9S3CiMRpZjK0DxEH5dCOAK0vmTZVShQpJRKBM12ZHaCTfUnX7Qr5ZSDem9Wn44oWQezQm5jygMczSiEoesioRZGGBVipKI7XvnWzIgPfsWINdHsPmBh1t0TUOP3p2Al/ctwHHxoXwFocKq5YwZoWV/hCbTt+KyY0zFRkA4pN2qdnURY+Zff1c94addRi/sVyYcaZ9YKhRHkkDRwvTldKYKk0mRk5REEk6NDEfpIaTAjdQRjDmuGpRpdcgQd8CPz2ocOtlA8w4YJQb/NGTm3D3C9NwSiEXYGVAWLMaOQjLS2u44VduwK/+s0+BJ4tJFCsOVhhDl2PkHIacY+gs+vkIA2cxkBxDl2NgLdbyHMuwWN77Bub/4FHQoCCFSthzo3BGKIZ0YsJR4AljZwwICSnDpkhjiJByRKnZ8Ar3Snwh7jwMFRGQhOCYMbTAZEb4wt4ZHO0zTp1y+MGrM/iruQlkBljNFVatxtARcgbynDGxaRof/Z1bYTb0sGYHYAC5BxlyAsYkGAMYg5GTYIwikOUAcgCWgDx3wPvOQvbEQeR3vQTa2IO4mMfIJduB4sJZoimodZjrla6NUXblxDuniHNYYmkl1Y0CJqoEKYBAkHW7foMUHBScMEasQJYB08F/fGYrCAKjCEoJFsYGA6cwsgTLgPPYtOLi5hRUBc6GaIogaV9SnRwTEUipwh8TQfKiOKs7E8XzhZV6diO1lIOUBhFpASeEMleiMdLSPUHMbk9ruuX+qm/CMHKXY9spW5AZU+2BI4WxAEOnsWo1mBSYNNZYY26coZ9rDHLAssCC4ERBaY2VxQHu+f27sTq/VGCOznlWQxFQSBhgB+FioFL5hFp5yicJQxmCe/Al5D96HWq6UwQLT6MzRmF2dgZ5bisl6a+uBWh6y/hGmDxXIYJ8GhNRpVoS0pDY6E3XKIWXXjsI5gLdXVsb4bxzzsBpp27G0eOLyDoZbIk+wMEJMLIGhIJMxEJwAjhRhWB9V45ZMDE9gcf+7EkcePwlTM9Ogx0HIEit8VWSTTVhScrS0gnyN/sFRmkKRVAgWGtx6pZN2Lp5Iw69OQ8FQreT4eChI9BKJRzGWAZtU2pVT6SlAdqOA3k2Va/XxVPPvoK5hSUYYzAeWWzauAEf/oX34EtfvguTp56C0TiHlbLakyJ1EqqYtgIF9vxpFc6CsGBqegKD+QH6R1fKgi4YR2jymsNeCPlCnzoGPssBCZAZhf7SCt7/sRuR54zx2EJrDWbG86+8iW4389hgOZtC1dRTCuLWrAVDvq0pLehDXOKFYEK3k+HI8Xns3X8AG6Ynwcw4cWIBH9/9C7juuiuxcGwOHWOgtYYoDUcGFgZWabDScKQhpCrmVoXfUcEaYhGYTKE72UF3soNsMkNnKkN3MkNnIoPpGXQmDLJJAzOR+e/ydwPV0yDlN4cIRmssLCxh5xXn4/rrrsLhI3MABFs2z+CFl9/AoaNz6HWyqtJJRyPaeBuFbJXoie07t0Hkdiilw1kaUMo1CZJUnwYcOnwMH/rA9VgbjAr8L8/xwZvejSPH5nDg2RcxHucVw6pgDDDYMsRxzCJwIevA+ejOsNb/zNxgHVSlmCuiKft81FXrFNS28SjHcJTjHW+/FL9220dw7PgSmIs+8blnn4av3vV9LCz1kRkdzNfFPo/SQe7iOQaprxRpjA9FVT88mbasp1F9N4sFU5M9PPPcq7jnO3+OT/7KLXjx1UNgYSw7xu/9o0/j5ve/E3/x8BN4+bVDGI3yWpdZqpqLQs1OcanSKFRQlgkaI9QSIgxJVd/JDHbs2IZrrroEF51/Fo4fX4S1jMFwjIsvfBsefmwfnn7+VWzaMA3nXDDgSDEHJkKj4+49zV7xscsFtA9UsrOopYEs7aPNRBisDfD53/003vH2nXjt4FFopcAsmJ2dQbfXxWg4hnUcDEC2kCJL51/xWQqckAPmaqF9Fo5dQSdkr7l+PXYMRj32IFK0ULNMYzAYY3l5FQBhPM5x3rk7cOTIMfzhf7obvV63pW6W5rAiJQ1jAovQ270AsQ+kTGOqtg1GTwTomOFyi9/97N/CDe+6GseOL2I4GldFekkyrzjMZbnluKpHy6jKwpXmsdTkoBIeFOHKRIVrbqCPPWAvXAS86cLki/U7XYNzztqOF55/BV/62negjCmir3BNHBV5i0dNCAvo7Xpi+wWnQNTtIFIJozfZhWZUFgDKJ65//tATWFpaxuWXnIstszNQSntg1bcPfdHPJUzlAQIu2wNS/8sihW9jKV6PundRCA4eCUclzBBd5mCoJssyTE9PYvups5icyPDAg4/iG/f8EJ1eF1o1B7PbQiihCUb4+P4Vmr3yw5cxm32kVFY1OBI2QJPGRxFzVPkMf8kTzd973WW4cudF2LH9FPR6vYo6UfdQas9QMutL8y1zTcdcISVSaiYQmH/JlXZewxP6BgTsHEbjIZZX1vDMc6/g0Z8+jfmlNczMTNXNdKJ10JaY3yKURlcRESlMmAX76vFWaXXoMV4UQMZBd0xrjXGeY3V1AKMJG2YmsWFqEtroqH1BiuI+S+CwKRqnCFOKgCNTUUwkbjVSPLaQ5zn6/TX0h2M4BiYmuuiYYsThpK6pjTNCAUYgtQmbtFUjCZ2jOU2TjpbWTzrnYJTC7MZpMICRdTgyv+RNU+px/MaRElh3CqBkg8XxjaKxVkk0JjhIBlorTE5O+mUK39vKomt04KWJQoeUN/+Zpn3GVxJOYHvK0J5mUrXDmggmy9rmnZsbTzGrKvA1gOjWkxbWce7REqG/bVBPpe36A1pdOgcdjYcRACVG2CoiHbM2yl1tbcZLoqHNi6Dgo4u+KwUzvC0ZPtXnFFRJBAHE0urWOdlcSdMuSgar2/zaSbYhHvBNQooE10uVBrbcPLV0viozTMy+hbnZhvLIesx8SU8zau9J13PCEpEN2o4miBvivC6ZvfXx9c4J8OVmcMwMGdJwwsREpCvyG5oBo+TkpXSvdpqFNJ1vdIRT23sScF3C5jkhVjdJSq0WqiXFZ2etKyKKq1cJeiKUHtlD0RpOgXOFvLcioGEbjSRymrRe1KJ68WDGtgA3S7CzhXdNdNLDqKKITahSFYooBEhvqiS5Jq3NurdTqwdVvWNKrIdKkCOkKFFMMxBgCNdZUr2JwQkQFsspHyKKLSEoc4gaZXJ8xEu4fMv5LQRBdDxC6FNL6llAJUuJWZVupHuagL2EmPEf0d7Cz6NwIDU60yWgQ8bRWSoWmCz0eqtz6vDe+9ZI5DmQrttfKQluvaCbTgo1cqngXJlgc9KA5XvS61c94Tz2OgzaSkbSaqPBMQNxq5ckPUsp7kBSQkwiESaloEAvH95731pJ6HzCH04ojTHXtuBAcVrU9LvUpJhRzXSlkFNGaMyEpCNehHaWagNIlzYaa3rk3nqLxbtFaAuvgAgJiIRIHqsIlkrRg8KuIBsRtTCh5CRjbtRsHzTgRGonzFEbu4+aE+QtQSeaZJBkZT+QSIklSePwnfZT56hR/fpBoMKfK2FLDP5hKUCaXV17FM6+AmUIUuAj8aAN0kGmcGSxlkdySlEx+0HJqJy0EKpK3g01ul/SMohYj+VTg5gbk0IlFjStowDU0kCi2MQ83ZihDQnbF5fMwUeK4zV27dIvvvjACMJfgdL+cBdqOOTGeQdt0Tm8EVKthFJZhyiJdcYd25Lk5Crq3kWwpiRV9LrRhtrSKgnPhApOyiQmbQigr2Pv3rw+eAfAzMW7N+uMniVttkAcytOLTu4vWiDCVr5jOK9RE3lCDrlEM7USneyRDHA0ThVqnFGZMibXSYylUX3TunksCCykAOYTdjC6rP/8fXOlCQv27FErP/+zOYL8E1KZAshFx2+2HCpGkgwOSngCR7MakVD1hGpCZphvJe6CkjWoASkhXncdVE9A68QLao5RRPKrkSERcqQyJYx/2n/+vhPFaXdhsehPcNu082P3q6z3S2JHthrCpvQIkCbqFZ2z0jLPIekGUMh+kOhG0vNm2wuskqUQMMjKsweTkX2R+OIphdLSkxqREqnEkukaceMfLO7/kw+GJ1lSPLkJOe2aD20Z5J2/JJ2dB2ctCCad4qTGKHuNVEgLoh2ySiXC7iQllTaPP27BRdb9EmktEWN+QHogrjQAjeQgN0s6M8z2JZd13tnf+8259gMYAQbuoMN77zuhefwhYXuEtDEQ2Ggul1LCvyfrUEgMDmcuKMnxWlqlSYBp4CWtVAsk0FIQbqMx3WRys+LzJGhQiycgkCWTGRE+rmj80f7eb54ojoUGIx60Kb/uZOzZo+eevu/nKs9vEnYvk+kYCNkCS4jndiuaBQICdlg7EuKmfEuymgIAKWBRlZagVvJ7NOrQ6gYpHvaNBCVx8K6drAhgkXUMwK8Sj29a2H/vM9izR6fHIeuGGRw4INizRw8e+vaxmS1nf4uhLiHTudh/hi0rdApNOUyWGzUpxW7mJMTPmOBDDYTnZKgTUZzY17hpeLpvOvBECUArDIETRVrprgLbH6nB6MPzB7770ls/BhnNg7hnr9h9O8h8jkxnB5yFsOViRlOo6OYJItya0sgcEzCpBQRvpBQUT+9FKQupgEWbjAijic6kXG9CBLEzSAlBFLRWpAzE5ccg7l/O7//2v/cRVgPtx8K/haPgi08+7ZoPbR3Zzu0C+pRS2flQCmBX9ymTYajmqePSMhAdW5kQJbC9tCbX1HbZSU+XEuwcIdJdcsJJAUoXDFZhQNwrBHxDjQZfPn7ge0fWP6vlb/DHCM46a1dvMLvtPUy4mYXfLYJzIbyJQN2SRkUn0Yb4VN5WzxYn3WmvP6r2UqBUGuenhgddBIm5CDASogUl8goIjyuhB7oT6n8f/Mt7Bv8//xjB//XPYZy585bZgVFbxJoNSqQLAGKEkMd/fqLocgOwJBAhMf7PXJD/XYTIkogpj8jkQDpKyHrgyfgRqOKsh5NfcMuf0YAlURoud255Cu7Y60/dv4C/wZ/D+D9/j3PgZWURVgAAAABJRU5ErkJggg==';
+    function PiTowerMark({ size = 20 }) {
+      return h('img', {
+        className: 'ap-brandmark-logo',
+        src: PI_TOWER_LOGO_SRC,
+        width: size, height: size,
+        alt: '', 'aria-hidden': true, draggable: false,
+        style: { display: 'block', pointerEvents: 'none', flex: '0 0 auto' },
+      });
+    }
+    /**
      * Line-art stand-ins. They are only a safety net now: the sidebar shows each
      * agent's real logo (see Icon below), and these appear only when that file
      * cannot be loaded — a missing icon file must never leave a broken image.
@@ -137,7 +153,7 @@ window.__ModuleLoader__.load({
 
     /* ── 入门向导（D7）：让第一次打开的人不用先学概念就能用起来 ──────────────
        全部是「点一下就有东西」的东西：一句话说明它擅长什么、三个点一下就填进
-       输入框的示例、不会写提示词时的起手式、以及把英文报错翻成人话。 */
+       输入框的示例、以及把英文报错翻成人话。 */
 
     /** 每家一句话「它擅长什么」+ 三个点一下就能发的示例（不预设工作目录）。 */
     const BRIEF = {
@@ -198,14 +214,6 @@ window.__ModuleLoader__.load({
         ],
       },
     };
-
-    /** 不会写提示词时的起手式：点一下把骨架填进输入框。 */
-    const QUICK = [
-      { label: '解释这段代码', text: '请解释下面这段代码在做什么，逐段说明：\n\n' },
-      { label: '帮我修报错', text: '我遇到这个报错，请先找出原因，再给我改动最小的修法：\n\n' },
-      { label: '写个脚本', text: '请写一个脚本完成下面这件事，并告诉我怎么运行：\n\n' },
-      { label: '总结这个文件', text: '请读一下这个文件，总结它的作用、输入输出和关键逻辑：' },
-    ];
 
     /** 模型名旁边的人话备注（只给认识的模型，不认识就留空）。 */
     const modelHint = (name) => {
@@ -1400,8 +1408,22 @@ function menuIcon(name) {
       return { ...thread, messages: [...current, ...fresh], updatedAt: Date.now() };
     }
 
+    // ★ 2026-12-28：每个标签页一个 id，用来在多标签之间仲裁「谁来发下一条排队消息」。
+    const PANEL_TAB_ID = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     function createConversationStore(cli) {
       const STORAGE_KEY = `dsh-ai-panel:${cli}`;
+      // ★ 2026-12-28：待发队列单独一个键，跨标签页共享。主键里仍保留一份兼容旧版。
+      const QUEUE_KEY = `dsh-ai-panel-queue:${cli}`;
+      const readSharedQueue = () => {
+        try {
+          const raw = window.localStorage.getItem(QUEUE_KEY);
+          if (!raw) return null;
+          const items = JSON.parse(raw);
+          return Array.isArray(items)
+            ? items.filter((item) => item && typeof item.text === 'string').slice(-20)
+            : null;
+        } catch { return null; }
+      };
       const MAX_THREADS = 24;
       const MAX_MESSAGES = 200;
       const isSharedThread = (thread) => typeof thread?.key === 'string' && thread.key.startsWith('im:');
@@ -1426,7 +1448,7 @@ function menuIcon(name) {
         const thread = newThreadFor(cli);
         return { threads: [thread], activeKey: thread.key, input: '', busy: false, model: '', permission: '', thinking: '', queue: [] };
       };
-      const restore = () => {
+      const restoreLocal = () => {
         try {
           const raw = window.localStorage.getItem(STORAGE_KEY);
           if (!raw) return blank();
@@ -1465,6 +1487,12 @@ function menuIcon(name) {
           return blank();
         }
       };
+      // 队列以跨标签共享的那份为准：刷新后还在，另一个标签页也能看见。
+      const restore = () => {
+        const base = restoreLocal();
+        const shared = readSharedQueue();
+        return shared ? { ...base, queue: shared } : base;
+      };
 
       const derive = (current) => {
         const active = current.threads.find((thread) => thread.key === current.activeKey) ?? current.threads[0];
@@ -1501,6 +1529,7 @@ function menuIcon(name) {
       // What is in storage right now is what restore() read (or a blank start), so
       // the first keystroke has nothing to write either.
       let written = persisted(state);
+      let writtenQueue = state.queue;
       let uploadTimer = null;
       let applyingRemote = false;
       const uploadShared = () => {
@@ -1543,6 +1572,10 @@ function menuIcon(name) {
       const commit = () => {
         snapshot = derive(state);
         const next = persisted(state);
+        if (state.queue !== writtenQueue) {
+          writtenQueue = state.queue;
+          try { window.localStorage.setItem(QUEUE_KEY, JSON.stringify(state.queue)); } catch { /* storage full or blocked */ }
+        }
         const unchanged = written
           && written.threads === next.threads
           && written.activeKey === next.activeKey
@@ -1572,7 +1605,7 @@ function menuIcon(name) {
         if (!applyingRemote && state.threads.some(isSharedThread)) scheduleUpload();
         for (const listener of listeners) listener();
       };
-      return {
+      const api = {
         get: () => snapshot,
         set: (patch) => {
           state = { ...state, ...(typeof patch === 'function' ? patch(state) : patch) };
@@ -1666,7 +1699,30 @@ function menuIcon(name) {
           listeners.add(listener);
           return () => listeners.delete(listener);
         },
+        /**
+         * 另一个标签页改了待发队列：只有本地空闲（没有正在跑的这一轮）时才采纳它。
+         * 只同步 queue，不动本页的对话内容；不写主键，避免回环覆盖别人的实时输出。
+         */
+        adoptSharedQueue: (items) => {
+          if (state.busy) return false;
+          const clean = (Array.isArray(items) ? items : [])
+            .filter((item) => item && typeof item.text === 'string').slice(-20);
+          if (JSON.stringify(clean) === JSON.stringify(state.queue)) return false;
+          writtenQueue = clean;
+          written = { ...written, queue: clean };
+          state = { ...state, queue: clean };
+          snapshot = derive(state);
+          for (const listener of listeners) listener();
+          return true;
+        },
       };
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('storage', (event) => {
+          if (event.key !== QUEUE_KEY || !event.newValue) return;
+          try { api.adoptSharedQueue(JSON.parse(event.newValue)); } catch { /* ignore malformed */ }
+        });
+      }
+      return api;
     }
 
     const STORES = {
@@ -1759,6 +1815,42 @@ function menuIcon(name) {
 .ap-plus-text{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;gap:1px}
 .ap-plus-name{line-height:1.3}
 .ap-plus-hint{font-size:11px;line-height:1.35;color:var(--dsw-text-muted,#64748b)}
+/* ★ 2026-12-29：思维模式参考 OpenClaw WebUI 的 effort slider：按钮紧跟模型下拉，点开后在 body 上浮出强度滑杆。 */
+.ap-effort-trigger{flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;height:26px;box-sizing:border-box;padding:0 8px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;line-height:1;white-space:nowrap;cursor:pointer;transition:border-color .15s ease,background .15s ease}
+.ap-effort-trigger:hover{border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.08)}
+.ap-effort-trigger:focus-visible{outline:none;border-color:#38bdf8;box-shadow:0 0 0 2px rgba(56,189,248,.25)}
+.ap-effort-trigger.is-open{border-color:rgba(56,189,248,.65);background:rgba(56,189,248,.12)}
+.ap-effort-gauge{flex:0 0 auto;width:14px;height:14px;color:var(--dsw-text-muted,#64748b);transition:color .15s ease}
+.ap-effort-trigger.is-set .ap-effort-gauge,.ap-effort-trigger.is-open .ap-effort-gauge{color:#38bdf8}
+.ap-effort-trigger-key{color:var(--dsw-text-muted,#64748b)}
+.ap-effort-trigger-val{font-weight:600}
+.ap-effort-trigger-caret{flex:0 0 auto;font-size:9px;line-height:1;color:var(--dsw-text-muted,#64748b);transition:transform .15s ease}
+.ap-effort-trigger.is-open .ap-effort-trigger-caret{transform:rotate(180deg)}
+/* 强度面板挂在 document.body 上（toBody），所以样式必须写在 GLOBAL_CSS。 */
+.ap-effort-pop{position:fixed;z-index:2147483500;width:300px;max-width:calc(100vw - 16px);box-sizing:border-box;padding:12px 12px 10px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));border-radius:12px;background:var(--dsw-bg-surface,#151b23);box-shadow:0 12px 32px rgba(0,0,0,.38);color:var(--dsw-text-primary,#e2e8f0);font-family:inherit;font-size:12px;display:flex;flex-direction:column;gap:9px}
+.ap-effort-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:0 2px}
+.ap-effort-title{font-size:11px;letter-spacing:.04em;color:var(--dsw-text-muted,#64748b);white-space:nowrap}
+.ap-effort-value{font-size:12px;font-weight:600;color:var(--dsw-text-primary,#e2e8f0);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ap-effort-value.is-preview{color:#7dd3fc}
+.ap-effort-slider{position:relative;height:28px;display:flex;align-items:center}
+.ap-effort-track{position:absolute;left:11px;right:11px;top:6px;bottom:6px;border-radius:999px;background:rgba(127,127,127,.18);overflow:hidden;pointer-events:none}
+.ap-effort-fill{position:absolute;inset:0;border-radius:999px;background:linear-gradient(90deg,#7dd3fc,#38bdf8);clip-path:inset(0 calc((1 - var(--ap-effort-fill,0)) * 100%) 0 0);transition:clip-path .08s linear}
+.ap-effort-dots{position:absolute;left:9.5px;right:9.5px;top:0;bottom:0;display:flex;align-items:center;justify-content:space-between;pointer-events:none}
+.ap-effort-dot{width:3px;height:3px;border-radius:50%;background:rgba(148,163,184,.55);transition:background .12s ease,transform .12s ease}
+.ap-effort-dot.is-on{background:#ffffff;opacity:.92}
+.ap-effort-slider.is-dragging .ap-effort-dot.is-on{transform:scale(1.35)}
+.ap-effort-range{-webkit-appearance:none;appearance:none;position:relative;z-index:1;width:100%;height:28px;margin:0;padding:0;border:none;border-radius:999px;background:transparent;cursor:pointer;outline:none}
+.ap-effort-range:focus-visible{outline:none}
+.ap-effort-range::-webkit-slider-runnable-track{height:28px;background:transparent;border:0}
+.ap-effort-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:22px;height:22px;margin-top:3px;border-radius:50%;border:1px solid rgba(15,23,42,.18);background:#ffffff;box-shadow:0 1px 4px rgba(0,0,0,.45),0 0 0 0 rgba(56,189,248,0);transition:box-shadow .15s ease}
+.ap-effort-range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px rgba(56,189,248,.45),0 1px 4px rgba(0,0,0,.45)}
+.ap-effort-slider.is-dragging .ap-effort-range::-webkit-slider-thumb{box-shadow:0 0 0 5px rgba(56,189,248,.22),0 0 14px rgba(56,189,248,.55)}
+.ap-effort-range::-moz-range-track{height:28px;background:transparent;border:0}
+.ap-effort-range::-moz-range-progress{background:transparent}
+.ap-effort-range::-moz-range-thumb{width:22px;height:22px;box-sizing:border-box;border-radius:50%;border:1px solid rgba(15,23,42,.18);background:#ffffff;box-shadow:0 1px 4px rgba(0,0,0,.45)}
+.ap-effort-range:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px rgba(56,189,248,.45),0 1px 4px rgba(0,0,0,.45)}
+.ap-effort-slider.is-dragging .ap-effort-range::-moz-range-thumb{box-shadow:0 0 0 5px rgba(56,189,248,.22),0 0 14px rgba(56,189,248,.55)}
+.ap-effort-hint{font-size:10.5px;line-height:1.4;color:var(--dsw-text-muted,#64748b);padding:0 2px}
 `;
 
     /**
@@ -1863,6 +1955,8 @@ function menuIcon(name) {
 .ap-status{font-size:11.5px;color:var(--dsw-text-secondary,#94a3b8);padding:2px 9px;border-radius:999px;background:rgba(127,127,127,.12)}
 .ap-ver{font-size:10px;color:var(--dsw-text-muted,#64748b);font-family:ui-monospace,monospace;opacity:.8}
 /* The console's own name: small and quiet, it is a signature, not a heading. */
+.ap-brandmark{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto}
+.ap-brandmark-logo{display:block;width:20px;height:20px;flex:0 0 auto}
 .ap-brand{flex:0 0 auto;font-size:10.5px;letter-spacing:.12em;color:var(--dsw-text-muted,#64748b);opacity:.75;padding:1px 7px;border:1px solid var(--dsw-border,rgba(127,127,127,.22));border-radius:999px}
 /* 体检：把「为什么这个 agent 用不了」说清楚，而不是甩一段报错。
    ★ 它是盖在对话上的一层浮层（.ap-body-wrap 是 relative），不是行内的一个
@@ -1921,11 +2015,6 @@ function menuIcon(name) {
 .ap-ex{font:inherit;font-size:13.5px;line-height:1.6;text-align:left;padding:11px 14px;border-radius:10px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.28));background:rgba(127,127,127,.07);color:var(--dsw-text-primary,#e2e8f0)}
 .ap-ex:hover{background:rgba(127,127,127,.15);border-color:var(--ap-tint-line,rgba(127,127,127,.5))}
 .ap-empty-tip{font-size:11.5px;color:var(--dsw-text-muted,#64748b)}
-/* 起手式：不会写提示词的人点一下就有骨架 */
-.ap-quick{display:flex;flex-wrap:wrap;gap:6px;padding:8px 12px 0}
-.ap-quick-chip{font:inherit;font-size:12px;padding:4px 11px;border-radius:999px;cursor:pointer;border:1px solid var(--dsw-border,rgba(127,127,127,.34));background:rgba(127,127,127,.09);color:var(--dsw-text-secondary,#94a3b8)}
-.ap-quick-chip:hover:not(:disabled){background:rgba(127,127,127,.18);color:var(--dsw-text-primary,#e2e8f0)}
-.ap-quick-chip:disabled{opacity:.45;cursor:default}
 /* 报错气泡：人话结论 + 建议，原始报错折叠 */
 .ap-err-title{font-weight:600}
 .ap-err-fix{margin-top:3px;color:var(--dsw-text-secondary,#94a3b8)}
@@ -2074,14 +2163,13 @@ function menuIcon(name) {
 .ap-perm{min-width:0;max-width:170px}
 .ap-perm{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:210px}
 .ap-model:focus{outline:none;border-color:var(--ap-tint)}
-.ap-model,.ap-perm,.ap-think{color-scheme:dark}
-.ap-model option,.ap-perm option,.ap-think option{background:#151b23;color:#e2e8f0}
- .ap-model option:checked,.ap-perm option:checked,.ap-think option:checked{background:#1e3a5f;color:#ffffff}
+.ap-model,.ap-perm{color-scheme:dark}
+.ap-model option,.ap-perm option{background:#151b23;color:#e2e8f0}
+ .ap-model option:checked,.ap-perm option:checked{background:#1e3a5f;color:#ffffff}
  /* ★ 新建原生 select 必读：仅给容器/输入框设 color 不够。必须同时给 select 设 background/color/color-scheme:dark，并给每个 option 显式背景与文字色，否则展开菜单在深色界面下字会隐形（2026-12-26 用户纠正）。 */
  .ap-approval-mode{color-scheme:dark}
  .ap-approval-mode option{background-color:#151b23;color:#e2e8f0}
  .ap-approval-mode option:checked{background-color:#1e3a5f;color:#ffffff}
-.ap-think{padding:4px 6px;border-radius:7px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-specific-input-major,rgba(127,127,127,.08));color:var(--dsw-text-primary,#e2e8f0);font:inherit;font-size:11.5px;cursor:pointer;max-width:150px}
 .ap-row2{display:flex;gap:8px;align-items:flex-end}
 .ap-textarea{flex:1 1 auto;resize:none;padding:9px 11px;border-radius:9px;border:1px solid var(--dsw-border,rgba(127,127,127,.3));background:var(--dsw-bg-surface,rgba(127,127,127,.06));color:inherit;font:inherit;font-size:13px;line-height:1.55;box-sizing:border-box;transition:border-color .15s}
 .ap-textarea:focus{outline:none;border-color:var(--ap-tint)}
@@ -2959,6 +3047,171 @@ function menuIcon(name) {
       }, busy ? h('span', { className: 'ap-send-square' }) : '↑');
     }
 
+    /** 思维档位显示名：各 CLI 的原生取值不变（low/medium/…），只把界面文案换成中文。 */
+    const THINKING_LABELS = {
+      '': '跟随 CLI', none: '关', off: '关', minimal: '极简', low: '低', medium: '中',
+      high: '高', xhigh: '超高', max: '最高', ultra: '极限',
+    }
+    const THINKING_HINTS = {
+      '': '跟随 CLI 自己的配置（默认）',
+      none: '不思考（none）', off: '关闭思考（off）', minimal: '极简（minimal）', low: '低（low）',
+      medium: '中（medium）', high: '高（high）', xhigh: '超高（xhigh）', max: '最高（max）', ultra: '极限（ultra）',
+    }
+    const thinkingLabel = (value) => THINKING_LABELS[value] || String(value || '跟随 CLI')
+    const thinkingHint = (value) => THINKING_HINTS[value] || `思考档位：${value}`
+
+    /** 强度表盘小图标：指针随当前档位从左（最省）转到右（最强）。 */
+    function EffortGauge({ fraction }) {
+      const angle = -90 + Math.max(0, Math.min(1, Number(fraction) || 0)) * 180
+      return h('svg', {
+        className: 'ap-effort-gauge', viewBox: '0 0 24 24', width: 14, height: 14, 'aria-hidden': 'true', focusable: 'false',
+      },
+      h('path', { d: 'M4.5 16.5a7.5 7.5 0 0 1 15 0', fill: 'none', stroke: 'currentColor', strokeOpacity: 0.42, strokeWidth: 1.8, strokeLinecap: 'round' }),
+      h('line', { x1: 12, y1: 16.5, x2: 12, y2: 8.4, stroke: 'currentColor', strokeWidth: 1.9, strokeLinecap: 'round', transform: `rotate(${angle} 12 16.5)` }),
+      h('circle', { cx: 12, cy: 16.5, r: 1.7, fill: 'currentColor' }))
+    }
+
+    /**
+     * 思维模式（参考 OpenClaw WebUI 的 effort slider）：
+     * 触发按钮紧跟在模型下拉后面，只显示当前档位；点开后在 body 上浮出一块强度面板——
+     * 一条带刻度点与渐变填充的滑杆，拖动时标题实时预览档位，松手（change）才写入 thinking。
+     * 取值仍是各 CLI 原生档位（low/medium/…），'' 表示跟随 CLI 配置。
+     */
+    function ThinkPicker({ thinking, options, onChange }) {
+      const triggerRef = React.useRef(null)
+      const rangeRef = React.useRef(null)
+      const [open, setOpen] = React.useState(false)
+      const [anchor, setAnchor] = React.useState(null)
+      const [preview, setPreview] = React.useState(null)
+      const [dragging, setDragging] = React.useState(false)
+      const optionsKey = (options || []).join('|')
+      const values = React.useMemo(() => {
+        const list = ['', ...(options || [])]
+        // 旧配置里存过的档位不在当前清单里时也保留，不能让用户看不见它。
+        if (thinking && !list.includes(thinking)) list.push(thinking)
+        return list
+      }, [optionsKey, thinking])
+      const committed = Math.max(0, values.indexOf(thinking))
+      const shown = preview === null ? committed : Math.max(0, Math.min(values.length - 1, preview))
+      const fraction = values.length > 1 ? shown / (values.length - 1) : 0
+      const shownValue = values[shown] ?? ''
+      const previewing = preview !== null && preview !== committed
+
+      const close = React.useCallback((refocus) => {
+        setOpen(false)
+        setPreview(null)
+        setDragging(false)
+        if (refocus) { try { triggerRef.current && triggerRef.current.focus() } catch { /* best effort */ } }
+      }, [])
+
+      const toggle = () => {
+        if (open) { close(false); return }
+        const node = triggerRef.current
+        if (!node) return
+        const rect = node.getBoundingClientRect()
+        const width = Math.min(300, Math.max(200, window.innerWidth - 16))
+        const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8))
+        // 面板约 128px 高：上方放得下就往上开，否则往下开；输入框在底部时默认往上。
+        const above = rect.top >= 150
+        setAnchor(above
+          ? { left, bottom: window.innerHeight - rect.top + 8 }
+          : { left, top: rect.bottom + 8 })
+        setPreview(null)
+        setDragging(false)
+        setOpen(true)
+      }
+
+      React.useEffect(() => {
+        if (!open) return undefined
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return
+          event.preventDefault()
+          close(true)
+        }
+        const onPointer = (event) => {
+          const target = event.target
+          if (target?.closest?.('.ap-effort-pop')) return
+          if (triggerRef.current && triggerRef.current.contains?.(target)) return
+          close(false)
+        }
+        window.addEventListener('keydown', onKey, true)
+        window.addEventListener('mousedown', onPointer, true)
+        return () => {
+          window.removeEventListener('keydown', onKey, true)
+          window.removeEventListener('mousedown', onPointer, true)
+        }
+      }, [open, close])
+
+      // 档位被外部改动（换席位、别的标签页）时，清掉旧的预览状态。
+      React.useEffect(() => { setPreview(null); setDragging(false) }, [thinking, optionsKey])
+
+      // 打开后把焦点放到滑杆上：键盘 ←/→/Home/End 可直接调档，Esc 关闭并回到触发按钮。
+      React.useEffect(() => {
+        if (!open || !anchor) return undefined
+        const id = setTimeout(() => {
+          try { rangeRef.current && rangeRef.current.focus({ preventScroll: true }) } catch { /* best effort */ }
+        }, 0)
+        return () => clearTimeout(id)
+      }, [open, anchor])
+
+      const commit = (index) => {
+        const next = values[Math.max(0, Math.min(values.length - 1, index))]
+        setPreview(null)
+        setDragging(false)
+        if (next !== undefined && next !== thinking) onChange(next)
+      }
+      const slider = open && anchor
+        ? toBody(h('div', {
+          className: 'ap-effort-pop',
+          role: 'dialog',
+          'aria-label': '思维强度',
+          style: anchor,
+        },
+        h('div', { className: 'ap-effort-head' },
+          h('span', { className: 'ap-effort-title' }, '思维强度'),
+          h('span', { className: `ap-effort-value${previewing ? ' is-preview' : ''}`, title: thinkingHint(shownValue) }, thinkingLabel(shownValue))),
+        h('div', { className: `ap-effort-slider${dragging ? ' is-dragging' : ''}`, style: { '--ap-effort-fill': String(fraction) } },
+          h('div', { className: 'ap-effort-track', 'aria-hidden': 'true' }, h('div', { className: 'ap-effort-fill' })),
+          h('div', { className: 'ap-effort-dots', 'aria-hidden': 'true' },
+            values.map((value, index) => h('span', { key: value || '__d0', className: `ap-effort-dot${index <= shown ? ' is-on' : ''}` }))),
+          h('input', {
+            ref: rangeRef,
+            type: 'range',
+            className: 'ap-effort-range',
+            min: 0,
+            max: values.length - 1,
+            step: 1,
+            value: shown,
+            'aria-label': '思维强度',
+            'aria-valuetext': thinkingLabel(shownValue),
+            onChange: (event) => setPreview(Number(event.target.value)),
+            onPointerDown: () => setDragging(true),
+            onPointerUp: (event) => commit(Number(event.currentTarget.value)),
+            onPointerCancel: () => { setDragging(false); setPreview(null) },
+            onLostPointerCapture: () => setDragging(false),
+            onKeyUp: (event) => { if (/^(Arrow|Home|End|Page)/.test(event.key)) commit(Number(event.currentTarget.value)) },
+            onBlur: (event) => commit(Number(event.currentTarget.value)),
+          })),
+        h('div', { className: 'ap-effort-hint' }, '左右拖动调节强度，松手生效')))
+        : null
+
+      return h(React.Fragment, null,
+        h('button', {
+          ref: triggerRef,
+          type: 'button',
+          className: `ap-effort-trigger${open ? ' is-open' : ''}${thinking ? ' is-set' : ''}`,
+          onClick: toggle,
+          'aria-haspopup': 'dialog',
+          'aria-expanded': open,
+          title: '思维强度：点击展开滑杆选择（跟随 CLI＝用这一席自己的默认档位）',
+        },
+        h(EffortGauge, { fraction }),
+        h('span', { className: 'ap-effort-trigger-key' }, '思维'),
+        h('span', { className: 'ap-effort-trigger-val' }, thinkingLabel(thinking)),
+        h('span', { className: 'ap-effort-trigger-caret', 'aria-hidden': 'true' }, '▾')),
+        slider)
+    }
+
     const FEISHU_UI_SEATS = new Set(['claude', 'codex', 'pi', 'opencode', 'mcode']);
     const FEISHU_STATE_TEXT = {
       connected: '已连接', connecting: '正在连接…', reconnecting: '连接中断，正在重连…',
@@ -3573,6 +3826,10 @@ function menuIcon(name) {
       // 没有本页的 fetch 读取器，进程结束后 finally 不会执行 —— 必须自己轮询
       // 服务端把 busy 清掉，否则会永远显示「还在工作」并挡住 Codex 自动同步。
       const [restoredRunning, setRestoredRunning] = React.useState(false);
+      // ★ 2026-12-28：刷新 / 别的标签页留下的待发队列要能自己续发。先用 modelsLoaded
+      // 确认已拿到服务端 running 状态再动队列；drainingRef 防同一页重入。
+      const [modelsLoaded, setModelsLoaded] = React.useState(false);
+      const drainingRef = React.useRef(false);
       // Follow the bottom only while the reader is already there; never yank the
       // view away from text someone is reading.
       const stickRef = React.useRef(true);
@@ -3581,6 +3838,7 @@ function menuIcon(name) {
       // Show the model this CLI is really configured with, instead of a blank box.
       React.useEffect(() => {
         let alive = true;
+        setModelsLoaded(false);
         fetch(`/dsh-ai-panel/models?cli=${cli}`)
           .then((res) => res.json())
           .then((data) => {
@@ -3617,7 +3875,8 @@ function menuIcon(name) {
               setModelNote(`之前的临时模型「${chosen}」已不在可选清单里，已回到默认（${data.current || 'CLI 默认'}）—— 下拉里可以重新选。`);
             }
           })
-          .catch(() => { /* the box still accepts a manual name */ });
+          .catch(() => { /* the box still accepts a manual name */ })
+          .finally(() => { if (alive) setModelsLoaded(true); });
         return () => { alive = false; };
       }, [cli]);
 
@@ -3986,6 +4245,16 @@ function menuIcon(name) {
         }));
 
         let sawDone = false;
+        // ★ 2026-12-28：服务端每 15 秒发一条 ': ping' 注释帧，读循环每个 chunk 都会读到。
+        // 45 秒（3 个心跳周期）一个字节都没有 ⇒ 浏览器↔面板的连接很可能断了/卡住；
+        // 明确告诉用户，而不是让界面无限沉默地转圈。任务可能仍在后台运行，不强杀。
+        let stallTimer = null;
+        const STALL_NOTE = '已 45 秒没收到面板服务的心跳，连接可能中断——可以点停止；任务本身可能仍在后台运行';
+        const clearStallTimer = () => { if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; } };
+        const armStallTimer = () => {
+          clearStallTimer();
+          stallTimer = setTimeout(() => { setModelNote(STALL_NOTE); }, 45000);
+        };
         try {
           const controller = new AbortController();
           abortRef.current = controller;
@@ -4012,9 +4281,12 @@ function menuIcon(name) {
           const reader = res.body.getReader();
           const decoder = new TextDecoder();
           let buffer = '';
+          armStallTimer();
           for (;;) {
             const { value, done } = await reader.read();
             if (done) break;
+            armStallTimer();
+            setModelNote((prev) => (prev === STALL_NOTE ? '' : prev));
             buffer += decoder.decode(value, { stream: true });
             let index;
             while ((index = buffer.indexOf('\n\n')) >= 0) {
@@ -4114,23 +4386,98 @@ function menuIcon(name) {
           }));
         } finally {
           abortRef.current = null;
+          clearStallTimer();
           store.set({ busy: false });
           setRestoredRunning(false);
           // ★ 2026-12-27：正常流结束后再套一次本地保护（异常超长/重复可能来自旧服务端）；
           // 断线、点停止或服务端报错时则把已经显示的半成品藏起，明确标为未完成。
           patchLast((message) => normalizeReplyMessage({ ...message, done: true }));
-          const pending = STORES[cli].get().queue || [];
-          const next = pending[0];
-          if (next) {
-            store.set({ queue: pending.slice(1) });
-            setModelNote('');
-            setTimeout(() => { void send(next); }, 50);
-          } else {
-            setModelNote((prev) => (prev.startsWith('上一轮还在跑') ? '' : prev));
+          // ★ 2026-12-28：续发统一交给 drainQueue()（带发送权与服务端对账；刷新/多标签也走它）。
+          if (!(STORES[cli].get().queue || []).length) {
+            setModelNote((prev) => (prev.startsWith('上一轮还在跑') || prev === STALL_NOTE ? '' : prev));
           }
+          void drainQueue().catch(() => {});
           void BUSY_HUB.tick?.();
         }
       };
+
+      /**
+       * ★ 2026-12-28：待发队列的「谁在发 / 发下一条」统一入口。
+       * 以前只有 send() 的 finally 会取下一条：刷新、关掉那个标签页之后，队列就卡在
+       * localStorage 里没人续发；多标签各发各的还会被服务端以「上一轮还在跑」拒绝。
+       * 现在任何空闲时刻都走这里：localStorage 发送权（两个标签同时抢时最后写入者赢，
+       * 等 70ms 再读确认）+ 服务端 /models 的 running 对账，两个保险共同决定只让一个发。
+       */
+      const QUEUE_CLAIM_KEY = `dsh-ai-panel-claim:${cli}`;
+      const CLAIM_TTL_MS = 15000;
+      const readQueueClaim = () => {
+        try { return JSON.parse(window.localStorage.getItem(QUEUE_CLAIM_KEY) || 'null'); } catch { return null; }
+      };
+      const releaseQueueClaim = () => {
+        const claim = readQueueClaim();
+        if (claim && claim.tab === PANEL_TAB_ID) {
+          try { window.localStorage.removeItem(QUEUE_CLAIM_KEY); } catch { /* ignore */ }
+        }
+      };
+      const drainQueue = async () => {
+        if (drainingRef.current) return;
+        const initial = STORES[cli].get();
+        if (initial.busy || !(initial.queue || []).length) return;
+        drainingRef.current = true;
+        try {
+          const held = readQueueClaim();
+          if (held && held.tab !== PANEL_TAB_ID && Date.now() - Number(held.at || 0) < CLAIM_TTL_MS) return;
+          let storageUsable = true;
+          try { window.localStorage.setItem(QUEUE_CLAIM_KEY, JSON.stringify({ tab: PANEL_TAB_ID, at: Date.now() })); } catch { storageUsable = false; }
+          await new Promise((resolve) => setTimeout(resolve, 70));
+          if (storageUsable) {
+            const claim = readQueueClaim();
+            if (!(claim && claim.tab === PANEL_TAB_ID)) return;
+          }
+          const turn = async () => {
+            // 与服务端对账：上一轮（本页 / 别的标签页 / 飞书 / 刷新前）还在跑就不抢发。
+            let running = true;
+            try {
+              const res = await fetch(`/dsh-ai-panel/models?cli=${encodeURIComponent(cli)}`);
+              const data = await res.json();
+              running = data.ok ? Boolean(data.running && data.running.running) : true;
+            } catch { running = true; }
+            if (STORES[cli].get().busy) return 'busy';
+            if (running) {
+              STORES[cli].set({ busy: true });
+              setRestoredRunning(true);
+              setModelNote('上一轮还在跑——结束后会接着发排队的消息');
+              return 'waiting';
+            }
+            const pending = STORES[cli].get().queue || [];
+            const next = pending[0];
+            if (!next) return 'empty';
+            store.set({ queue: pending.slice(1) });
+            setModelNote('');
+            await send(next);
+            const lastMessage = (STORES[cli].get().messages || []).slice(-1)[0];
+            if (/上一轮还在跑/.test(String(lastMessage?.error || ''))) {
+              STORES[cli].set({ busy: true });
+              setRestoredRunning(true);
+              setModelNote('这一席正在别处运行——结束后会接着发排队的消息');
+              return 'waiting';
+            }
+            return 'sent';
+          };
+          while (await turn() === 'sent') { /* 本轮结束，继续发下一条待发消息 */ }
+        } finally {
+          releaseQueueClaim();
+          drainingRef.current = false;
+        }
+      };
+
+      // 刷新后恢复 / 另一个标签页入队 / 本轮结束：只要确认空闲且有待发消息，自动续发。
+      React.useEffect(() => {
+        if (!modelsLoaded || busy || restoredRunning || drainingRef.current) return undefined;
+        if (!(queue || []).length) return undefined;
+        const timer = setTimeout(() => { void drainQueue().catch(() => {}); }, 150);
+        return () => clearTimeout(timer);
+      }, [modelsLoaded, busy, restoredRunning, queue]);
 
       /** Re-send the prompt of the turn that ends at `index`, after dropping it. */
       const retryTurn = (index) => {
@@ -4398,8 +4745,10 @@ function menuIcon(name) {
         h('span', { className: 'ap-title' }, label(cli)),
         busy ? h('span', { className: 'ap-work-spin', title: '这一轮正在跑', 'aria-label': '运行中' }) : null,
         h('span', { className: 'ap-status' }, busy ? '运行中' : (sessionId ? '会话已建立' : '新会话')),
-        h('span', { className: 'ap-brand', title: '派塔台 · 一个界面接入 7 个 CLI agent' }, '派塔台'),
-        h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v90'),
+        h('span', { className: 'ap-brandmark', title: '派塔台 · 一个界面接入 7 个 CLI agent' },
+          h(PiTowerMark),
+          h('span', { className: 'ap-brand' }, '派塔台')),
+      h('span', { className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' }, 'v91'),
         h('div', { className: 'ap-actions' },
           FEISHU_UI_SEATS.has(cli) ? h('button', {
             className: `ap-chip${showFeishu ? ' is-on' : ''}`,
@@ -4842,15 +5191,6 @@ function menuIcon(name) {
               onClick: () => setAttachments((list) => list.filter((entry) => entry.id !== item.id)),
             }, '×'))))
         : null,
-      // 不会写提示词的人：四个起手式，点一下把骨架填进输入框。
-      h('div', { className: 'ap-quick' },
-        QUICK.map((item) => h('button', {
-          key: item.label,
-          className: 'ap-quick-chip',
-          disabled: busy,
-          title: '点一下把起手式填进输入框，空白处补上你的内容再发',
-          onClick: () => { store.set({ input: item.text }); inputRef.current?.focus(); },
-        }, item.label))),
       h(DraftBox, {
         store,
         inputRef,
@@ -4915,6 +5255,12 @@ function menuIcon(name) {
             modelChoices(models).map((option) => h('option', { key: option, value: option },
               modelHint(option) ? `${option}（${modelHint(option)}）` : option)),
             h('option', { value: '__custom' }, '自定义…')),
+        // 模型下拉后面紧跟思维模式：按钮显示当前档位，点开才出现强度滑杆（参考 OpenClaw WebUI 的 effort slider）。
+        h(ThinkPicker, {
+          thinking,
+          options: thinkingOptions,
+          onChange: (value) => store.set({ thinking: value }),
+        }),
         h('select', {
           className: 'ap-perm',
           value: permission,
@@ -4922,14 +5268,6 @@ function menuIcon(name) {
           title: '它能不能不问你直接动文件',
         },
         permissionOptions.map((option) => h('option', { key: option.value, value: option.value }, option.label))),
-        h('select', {
-          className: 'ap-think',
-          value: thinking,
-          onChange: (event) => store.set({ thinking: event.target.value }),
-          title: '思考深度：越深越慢但推理更充分（默认＝CLI 自己的设置）',
-        },
-        h('option', { value: '' }, '思考：跟随 CLI 配置'),
-        thinkingOptions.map((option) => h('option', { key: option, value: option }, option))),
         customModel
           ? h('button', {
             className: 'ap-chip',
@@ -5060,12 +5398,20 @@ function menuIcon(name) {
       let snapshot = EMPTY
       let timer = null
       let inFlight = false
+      let onVisible = null
+      // ★ 2026-12-28：版本检查降频——启动（首次订阅）查一次，之后每 2 小时最多一轮；
+      //   后台标签页不查，切回前台时若已超过 2 小时才补查。服务端同样缓存 2 小时。
+      const UPDATE_POLL_MS = 2 * 60 * 60 * 1000
+      let lastCheckedAt = 0
       const tick = async () => {
         if (inFlight) return
+        if (typeof document !== 'undefined' && document.hidden) return
+        if (lastCheckedAt && Date.now() - lastCheckedAt < UPDATE_POLL_MS) return
         inFlight = true
         try {
           const response = await fetch('/dsh-ai-panel/updates')
           const data = await response.json()
+          lastCheckedAt = Date.now()
           const next = {
             loading: false,
             ok: Boolean(data.ok),
@@ -5095,13 +5441,21 @@ function menuIcon(name) {
           listeners.add(notify)
           if (!timer) {
             void tick()
-            timer = setInterval(tick, 5 * 60 * 1000)
+            timer = setInterval(() => { void tick() }, UPDATE_POLL_MS)
+            if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+              onVisible = () => { if (!document.hidden) void tick() }
+              document.addEventListener('visibilitychange', onVisible)
+            }
           }
           return () => {
             listeners.delete(notify)
             if (!listeners.size) {
               clearInterval(timer)
               timer = null
+              if (onVisible && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+                document.removeEventListener('visibilitychange', onVisible)
+              }
+              onVisible = null
             }
           }
         },

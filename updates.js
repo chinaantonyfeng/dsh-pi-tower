@@ -278,13 +278,16 @@ function normalizeInstalled(value) {
 
 /**
  * 创建检查器。`getInstalled` 由宿主注入（返回 { cli: {version,raw,commit,error} }）。
- * - TTL 内直接用缓存，避免每次打开页面都打上游；TTL 故意短（默认 5 分钟），
- *   这样用户自己升级完再回来，图标很快会消失，不会一直挂着旧结论；
+ * - TTL 内直接用缓存，避免每次打开页面都打上游；默认 2 小时（用户定的节奏：
+ *   启动时查一次、之后最多每 2 小时一轮；手动 ?refresh=1 仍会立即重查，
+ *   所以自己升级完想马上刷新提示，不用等缓存过期）；
  * - 结果全失败时只缓存很短时间，网络恢复后能自动重试；
  * - force=true 时忽略缓存（手动刷新/测试用）。
  */
+export const UPDATE_CHECK_TTL_MS = 2 * 60 * 60 * 1000
+
 export function createUpdateChecker(options = {}) {
-  const ttlMs = Number(options.ttlMs) > 0 ? Number(options.ttlMs) : 5 * 60 * 1000
+  const ttlMs = Number(options.ttlMs) > 0 ? Number(options.ttlMs) : UPDATE_CHECK_TTL_MS
   const failTtlMs = Number(options.failTtlMs) > 0 ? Number(options.failTtlMs) : 60 * 1000
   const requestTimeoutMs = Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : 8000
   const now = typeof options.now === 'function' ? options.now : () => Date.now()

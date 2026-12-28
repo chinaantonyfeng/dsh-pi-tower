@@ -1031,6 +1031,10 @@ export function createFeishuIm(options = {}) {
     }
   }
 
+  // ★ 2026-12-28：飞书侧不再「静默傻等」。每条消息入队时若前面有人（或电脑端
+  //   正在跑），立刻回一条「已排队」；等电脑端空闲有明确上限，等满就如实报错，
+  //   而不是轮询 15 分钟 × 重试 4 次、让用户半小时都看不到任何反馈。
+  const seatWaiting = new Map() // cli -> 已入队（含正在跑）的飞书任务数
   function enqueueSeat(cli, task) {
     const previous = seatQueues.get(cli) || Promise.resolve()
     const next = previous.then(task, task)
@@ -1038,13 +1042,17 @@ export function createFeishuIm(options = {}) {
     return next
   }
 
+  const WAIT_FOR_IDLE_MS = 10 * 60 * 1000
+
+  /** Wait for any computer-side (or earlier) turn on this seat to finish. Returns true when idle. */
   async function waitForIdle(cli) {
     let waited = 0
-    while (typeof options.isBusy === 'function' && options.isBusy(cli) && waited < 15 * 60 * 1000) {
+    while (typeof options.isBusy === 'function' && options.isBusy(cli) && waited < WAIT_FOR_IDLE_MS) {
       await sleep(1000)
       waited += 1000
     }
     if (waited > 0) await sleep(700) // 给电脑端把本轮结束的 sessionId/消息同步到服务端
+    return !(typeof options.isBusy === 'function' && options.isBusy(cli))
   }
 
   async function executeTurn(runtime, threadKey, prompt, promptMessageId, assistantId) {
@@ -1069,9 +1077,10 @@ export function createFeishuIm(options = {}) {
         finishFeishuApproval(event, meta)
       },
     }
+    let waitTimedOut = false
     try {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        await waitForIdle(cli)
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (!(await waitForIdle(cli))) { waitTimedOut = true; break }
         const thread = store.get(threadKey) || threadBefore
         let sessionId = thread.sessionId || undefined
         live.sessionId = sessionId || null
@@ -1095,6 +1104,12 @@ export function createFeishuIm(options = {}) {
       }
     } catch (error) {
       result.errors = [...(result.errors || []), errorText(error)]
+    }
+    if (waitTimedOut) {
+      result = {
+        text: '', sessionId: null, tools: [], usage: null, doneCode: null,
+        errors: [`电脑端这一席还在运行（已等了 ${Math.round(WAIT_FOR_IDLE_MS / 60000)} 分钟还没结束），这条飞书消息没有再空等下去。等它结束或点「停止」后，再发一次即可。`],
+      }
     }
     const errors = (Array.isArray(result.errors) ? result.errors : []).map((item) => String(item || '').trim()).filter(Boolean)
     const error = errors.join('\n')
@@ -1159,11 +1174,24 @@ export function createFeishuIm(options = {}) {
     const bound = runtime || active.get(cli)
     if (!bound) return
     const assistant = store.appendMessage(thread.key, { role: 'assistant', text: '', origin: 'feishu', done: false, startedAt: Date.now() })
+    const aheadFeishu = seatWaiting.get(cli) || 0
+    const computerBusy = typeof options.isBusy === 'function' && options.isBusy(cli)
+    if (aheadFeishu > 0 || computerBusy) {
+      const reason = aheadFeishu > 0
+        ? `已收到，这一席前面还有 ${aheadFeishu} 条飞书消息在排队`
+        : '已收到，电脑端这一席正在运行'
+      const tip = `${reason}，轮到这条会自动开始并回复你；不想等可以去电脑端点「停止」。`
+      void sendFeishuText(bound, chatId, tip).catch(() => { /* 排队提示发不出去不影响正式回复 */ })
+    }
+    seatWaiting.set(cli, aheadFeishu + 1)
     // 收到合法入站消息、且该席飞书在线时才亮起「输入中」；回复发出或失败后一定移除。
     const typing = beginFeishuTyping(bound, messageId)
     const task = async () => {
       try { await executeTurn(bound, thread.key, text, userMessage.id, assistant.id) }
-      finally { await typing.stop() }
+      finally {
+        seatWaiting.set(cli, Math.max(0, (seatWaiting.get(cli) || 1) - 1))
+        await typing.stop()
+      }
     }
     const queued = enqueueSeat(cli, task)
     queued.catch((error) => log(`${cli} 飞书回合失败：${errorText(error)}`))

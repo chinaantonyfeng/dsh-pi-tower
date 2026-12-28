@@ -35,6 +35,7 @@ import {
   readHubState, forgetSeatToken, hubBase,
 } from './hub-admin.js'
 import { createReplyGuard, reviewReplyText } from './reply-guard.js'
+import { onClientDisconnect } from './turn-lifecycle.js'
 
 // node-pty is a native addon installed into this package's own node_modules; it
 // is optional so a missing build degrades to "terminal tab unavailable" instead
@@ -742,6 +743,11 @@ const BOT_JOBS = new Map()
 const BOT_INBOX = []          // newest first, capped
 /** Deleted job ids: a merge-save would otherwise resurrect them from disk. */
 const BOT_REMOVED = new Set()
+/**
+ * Scheduled-run tokens whose caller already gave up (5-minute cap). A late
+ * spawn must check this and never occupy the seat for a job that is gone.
+ */
+const BOT_ABORTED = new Set()
 let SELF_PORT = null          // learned from the first incoming request
 let BOT_TICKER = null
 let BOT_TICKS = 0             // diagnostic: how many times the ticker has fired
@@ -907,6 +913,14 @@ function botPermission(cli) {
   return 'full'
 }
 
+/** Kill the child that belongs to one scheduled run (never a human turn on the same seat). */
+function stopBotRun(cli, token) {
+  const child = BUSY_CLI.get(cli)
+  if (child && child.panelRunToken === token) {
+    try { killTree(child) } catch { /* already gone */ }
+  }
+}
+
 /** One scheduled turn, run through the plugin's own /chat endpoint. */
 async function runBotJob(job) {
   if (!SELF_PORT) return
@@ -920,15 +934,28 @@ async function runBotJob(job) {
   const startedAt = Date.now()
   let text = ''
   let error = ''
+  // ★ 2026-12-28：到点必须真正停掉这一轮。以前只 abort 了自己的 fetch，
+  //   而面板「浏览器断开不杀 CLI」——子进程继续跑还占着 BUSY_CLI，人再用这一席
+  //   就被「上一轮还在跑」挡住。现在带上 runToken：服务端按令牌杀对应子进程，
+  //   并且迟到的 spawn 也会看到已取消令牌而直接退出，不占席位。
+  const runToken = randomUUID()
+  let timedOut = false
   // A scheduled turn has nobody watching: cap it, or a wedged CLI keeps the job
   // "running" forever and the bot silently stops doing anything at all.
   const controller = new AbortController()
-  const cap = setTimeout(() => controller.abort(), 5 * 60_000)
+  const cap = setTimeout(() => {
+    timedOut = true
+    BOT_ABORTED.add(runToken)
+    const forget = setTimeout(() => BOT_ABORTED.delete(runToken), 10 * 60_000)
+    if (typeof forget.unref === 'function') forget.unref()
+    controller.abort()
+    stopBotRun(job.cli, runToken)
+  }, 5 * 60_000)
   try {
     const response = await fetch(`http://127.0.0.1:${SELF_PORT}/dsh-ai-panel/chat`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ cli: job.cli, prompt: job.prompt, permission: botPermission(job.cli) }),
+      body: JSON.stringify({ cli: job.cli, prompt: job.prompt, permission: botPermission(job.cli), runToken }),
       signal: controller.signal,
     })
     const reader = response.body.getReader()
@@ -951,10 +978,11 @@ async function runBotJob(job) {
       }
     }
   } catch (caught) {
-    error = controller.signal.aborted ? '定时任务超过 5 分钟，已放弃这一轮' : String((caught && caught.message) || caught)
+    error = timedOut ? '定时任务超过 5 分钟，已停止这一轮' : String((caught && caught.message) || caught)
   } finally {
     clearTimeout(cap)
     job.running = false
+    if (timedOut) stopBotRun(job.cli, runToken)
   }
   job.lastRunAt = Date.now()
   job.lastMs = Date.now() - startedAt
@@ -2603,6 +2631,9 @@ export function apply(ctx, rawConfig = {}) {
   const updateChecker = createUpdateChecker({
     getInstalled: () => probeInstalledVersions(updateEntries, { resolveShim, killTree, timeoutMs: 8000 }),
   })
+  // ★ 2026-12-28：启动时只读地查一次（不阻塞启动、失败静默）；之后服务端缓存 2 小时，
+  //   前端每 2 小时才拉一次，不再像以前那样开着面板就每 5 分钟打一轮上游。
+  void updateChecker.get().catch(() => {})
 
   // What the bundle managed to give the user's DSH: a skill file on disk, a
   // setup tool, and a profile that can persist configuration. /health reports it.
@@ -2717,6 +2748,8 @@ export function apply(ctx, rawConfig = {}) {
       }
       const cli = String(body.cli ?? '').trim()
       const prompt = String(body.prompt ?? '').trim()
+      // Only the built-in scheduler sends this; used to stop the exact child it started.
+      const botRunToken = typeof body.runToken === 'string' ? body.runToken.trim().slice(0, 80) : ''
       // `/openui 问题` ⇒ 带官方 openui-lang 系统提示，要求模型只回 OpenUI Lang（试点）。
       const openuiMode = body.openui === true
       // L3: every outgoing prompt carries this bot's role and its long-term memory.
@@ -2801,6 +2834,13 @@ export function apply(ctx, rawConfig = {}) {
       if (stillAlive) {
         const seconds = Math.round((previous.panelStartedAt ? Date.now() - previous.panelStartedAt : 0) / 1000)
         send({ kind: 'error', text: `${cli} 上一轮还在跑${seconds > 0 ? `（已 ${seconds} 秒）` : ''}——同一时间只能跑一个，先等它答完，或点「停止」再来。` })
+        send({ kind: 'done', code: 0 })
+        res.end()
+        return
+      }
+      // The scheduler gave up on this run before we got to spawn it: do not start it.
+      if (botRunToken && BOT_ABORTED.has(botRunToken)) {
+        send({ kind: 'error', text: '定时任务已超时取消，这一轮没有启动' })
         send({ kind: 'done', code: 0 })
         res.end()
         return
@@ -3251,8 +3291,13 @@ export function apply(ctx, rawConfig = {}) {
         stdio: [claudeInput || codexStdin || opencodeStdin || mcodeStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })
       child.panelStartedAt = Date.now()
+      child.panelRunToken = botRunToken
       LIVE_CHILDREN.add(child)
       BUSY_CLI.set(cli, child)
+      if (botRunToken && BOT_ABORTED.has(botRunToken)) {
+        // The cap fired between the check above and this spawn: stop immediately.
+        killTree(child)
+      }
       const startedStat = Date.now()
       const stat = botStat(cli)
       stat.turns += 1
@@ -3335,6 +3380,7 @@ export function apply(ctx, rawConfig = {}) {
       // BUSY_CLI must not depend on that stuck process finally exiting.
       let finalized = false
       let finalizeTurn = null
+      let orphanTimer = null
 
       // Long tasks go quiet for minutes (a build, a slow tool), and the CLI is
       // still working. What means "stuck" is *no output at all*, so the watchdog
@@ -3728,6 +3774,7 @@ export function apply(ctx, rawConfig = {}) {
       finalizeTurn = (code, flushPending = true) => {
         if (finalized) return
         finalized = true
+        if (orphanTimer) { clearTimeout(orphanTimer); orphanTimer = null }
         disarmIdle()
         cleanupImages()
         release()
@@ -3839,26 +3886,26 @@ export function apply(ctx, rawConfig = {}) {
         if (typeof fallback.unref === 'function') fallback.unref()
       })
       child.on('close', (code) => { finalizeTurn(code) })
-      req.on('close', () => {
-        disarmIdle()
-        cleanupImages()
-        // ★ 浏览器走了 ≠ 这一轮失败了。CLI 只要还活着就说明它还在工作（可能正
-        // 跑一条半小时的命令），这时把它杀掉等于把这一轮白干。所以这里**不杀**：
-        // 让它干完，输出没人接就是了 —— 它的文件改动、它自己的会话记录都会落地。
-        // 真正的「停止」有两条明确的路：面板的停止按钮（POST /stop）和插件卸载。
-        // 这里只留一个只针对「没人看」的兜底上限，防止永久僵尸。
-        if (child.exitCode === null && !child.killed) {
-          const capMs = Number(config.orphanCapMs) > 0 ? Number(config.orphanCapMs) : 2 * 60 * 60_000
-          const capTimer = setTimeout(() => {
-            try { killTree(child) } catch { /* gone */ }
-          }, capMs)
-          if (typeof capTimer.unref === 'function') capTimer.unref()
-          log(`chat ${cli}: 浏览器断开但 CLI 还在跑，让它跑完（上限 ${Math.round(capMs / 60000)} 分钟）`)
-          return
-        }
-        release()
+      // ★ 2026-12-28：原来这里挂的是 req.on('close')——请求体早在 readBody()
+      //   里读完，Node 的请求 close 那时已经触发过，补挂的监听永远收不到，
+      //   所以「断开后继续跑、最多 2 小时回收」整段是死代码（实测）。改听 res：
+      //   只有响应没写完就关闭才算客户端中途离场（正常收尾会先 res.end()）。
+      //   浏览器走了 ≠ 这一轮失败了：CLI 只要还活着就让它干完（可能正跑一条
+      //   半小时的命令），输出没人接，文件改动和会话记录照样落地；这里真正
+      //   挂上「没人看」的兜底上限，防止永久僵尸。注意不要 disarmIdle（配置了
+      //   静默上限时仍要生效），也不要在子进程还活着时删图片（它可能还要读）。
+      //   真正的「停止」另有两条明确的路：面板停止按钮（POST /stop）和插件卸载。
+      onClientDisconnect(res, () => {
+        if (finalized || child.exitCode !== null || child.killed) return
+        const capMs = Number(config.orphanCapMs) > 0 ? Number(config.orphanCapMs) : 2 * 60 * 60_000
+        orphanTimer = setTimeout(() => {
+          log(`chat ${cli}: 浏览器断开后 CLI 仍在跑，已到 ${Math.round(capMs / 60000)} 分钟上限，回收进程 ${child.pid}`)
+          try { killTree(child) } catch { /* gone */ }
+        }, capMs)
+        if (typeof orphanTimer.unref === 'function') orphanTimer.unref()
+        log(`chat ${cli}: 浏览器断开但 CLI 还在跑，让它跑完（上限 ${Math.round(capMs / 60000)} 分钟）`)
       })
-  }
+    }
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: '/dsh-ai-panel/chat',

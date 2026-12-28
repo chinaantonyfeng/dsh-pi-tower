@@ -3,9 +3,18 @@
 > 一个 DSH 插件，把本机的 **7 个 CLI agent** 收进同一个界面：统一对话、统一终端、统一放行、统一续飞。
 > 它**不自研 agent 能力** —— 只做接入与呈现。你配的仍然是各家 CLI 自己的模型与权限。
 
-版本：`1.88.2`（UI 迭代号 `v90`）。
+版本：`1.89.0`（UI 迭代号 `v91`）。
 
 ---
+
+## 1.89.0 更新：品牌 logo、思维强度滑杆、并发自卡修复与更省的版本检查
+
+- **品牌 logo 定稿**：顶栏「派塔台」前显示定稿品牌图（深蓝圆角终端窗 + 暖橙提示符 + 薄荷绿光标）；包图标（`./icon`）与随包资源改为 `brand/` 下的定稿 PNG（1024/512/180/80/40 与 `brand/README.md`），旧 `icon.svg` 不再被引用。
+- **模型下拉 + 思维强度滑杆**：模型下拉后紧跟「思维 · 当前档位」按钮，点开浮出强度滑杆，详见下方「能力一览 · 对话」。
+- **移除输入框上方的四个快捷按钮**：原先四个把提示词骨架填进输入框的按钮已删除；空状态的三张示例卡、「＋」菜单、附件与工具条保持不变。
+- **版本检查降频**：七席升级检查成功缓存由 5 分钟改为 **2 小时**（插件启动时先只读查一次）；前端每 2 小时且仅在页面可见时检查，切回前台超过 2 小时才补查；`?refresh=1` 手动强制重查仍立即执行。
+- **并发自卡修复**：断线后孤儿回收、定时任务超时真正停掉子进程、飞书排队提示与等待上限、浏览器共享队列跨标签/刷新续发与 45 秒无心跳提示，详见下方「并发自卡修复（1.89.0 起）」。
+- 面板徽标更新为 **v91**；1.88.2 的 DSH ≥ 0.4.0-rc.1 声明、1.88.1 气泡修复、1.88.0 七席输出保护均保留。
 
 ## DSH 版本声明对齐（1.88.2）
 
@@ -84,8 +93,7 @@
 
 1. **总览首页**：打开插件先看到七张卡片 —— 每家「擅长什么」+ 现在能不能用（绿灯 / 红灯 + 缺什么）。点一张卡片就进它的对话。表头「总览」chip 随时能回来。
 2. **空状态有可点的示例**：新会话不再是空白输入框，上面有一句「它擅长什么」+ 三个示例，**点一下就填进输入框**，改完再发。
-3. **不会写提示词也有起手式**：输入框上方四个 chip（解释这段代码 / 帮我修报错 / 写个脚本 / 总结这个文件），点一下把骨架填进去，空白处补上自己的内容。
-4. **「＋」是一个菜单，不是直接弹文件框**：输入框左边的「＋」点开先给两节 ——「添加」（图片或视频、产物清单）与「指令」（压缩上下文、新建对话、停止这一轮、历史会话、导出为 Markdown、本会话成本、全部指令）。键盘 ↑/↓ 选、Enter 执行、Esc 或点菜单外面关闭；现在用不上的条目自己变灰。
+3. **「＋」是一个菜单，不是直接弹文件框**：输入框左边的「＋」点开先给两节 ——「添加」（图片或视频、产物清单）与「指令」（压缩上下文、新建对话、停止这一轮、历史会话、导出为 Markdown、本会话成本、全部指令）。键盘 ↑/↓ 选、Enter 执行、Esc 或点菜单外面关闭；现在用不上的条目自己变灰。
 
 另外：**选项说人话**（权限是「默认：动文件前问我 / 允许它直接改文件 / 只出方案 / 全部放行」，模型名带中文备注）；**报错说人话**（气泡里先给「发生了什么 + 你该做什么」，原始英文报错折叠在下面）；**右栏默认收起**成「高级设置」，首屏不堆一屏参数。
 
@@ -94,6 +102,7 @@
 **对话**
 - 流式输出；工具调用以卡片展示（工具名 + 完整参数 + 写文件的 diff）。
 - **思考过程折叠块**（默认合着，点开可看）。
+- **模型下拉 + 思维强度滑杆**（参考 OpenClaw WebUI 的 effort slider）：模型选择仍是输入框下方的原生下拉；**它后面紧跟「思维 · 当前档位」触发按钮**（小表盘指针随档位转动，已手动设置时高亮）。点击后在上方（上方放不下则下方）浮出强度面板：一条带刻度点、蓝色渐变填充与白色圆形滑块的横向滑杆，档位为 跟随 CLI / 关 / 极简 / 低 / 中 / 高 / 超高 / 最高 / 极限（按各席 CLI 实际支持的档位显示）。拖动时标题实时预览档位、松手才写入本轮 `thinking`；支持键盘 ← → / Home / End、Esc 关闭并回到按钮、点面板外关闭。取值仍是各 CLI 原生英文档位，空值＝跟随 CLI 配置。
 - **待办卡片**：`TodoWrite` 类工具调用渲染成清单。
 - Markdown 表格 / 代码块 / 图片附件（视频自动抽 3 帧）。
 - **插话与排队**：运行中发的消息会排队，等这一轮结束按序发出。
@@ -150,7 +159,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 
 1. **路径自发现（`discover.js`）**：**发布包里不写任何一台机器的路径**（内置默认全为空）。配置里写的路径在这台机器上不存在时，面板自己去 **PATH → npm 全局目录 → 常见安装位置** 找；工作目录不存在时回落到共享目录 / 面板进程目录 / 用户主目录，并在体检里如实标出「来源」。npm 的 `.cmd` shim 不能被现代 Node 直接 spawn，面板会解析出它真正运行的入口（`.exe` 直接跑，`.js` 用 Node 跑；终端页签一律用真 `node.exe`，mcode 因原生模块也必须用真 `node.exe`）。**只读探测，不写任何一家的内部配置。** 设 `autoDiscover: false` 可关掉；`extraSearchDirs` 可补自定义安装位置（按目录找可执行文件，按 npm 前缀找包内入口）。
 2. **随插件发三份技能到 `~/.dsh/skills/`**（DSH 的用户级技能目录，安装清单 `BUNDLED_SKILLS`）：
-   - `pi-tower/SKILL.md`：主手册（v1.88.2）——自检、装/升七席 CLI、直连方式逐家配置与验证、新版模型枢纽总览/七席升级提示入口、旧文件备份与边界；跨技能入口把专项任务路由到后两份。
+- `pi-tower/SKILL.md`：主手册（v1.89.0）——自检、装/升七席 CLI、直连方式逐家配置与验证、新版模型枢纽总览/七席升级提示入口、旧文件备份与边界；跨技能入口把专项任务路由到后两份。
    - `pi-tower-model-hub/SKILL.md`：模型枢纽专项——apihub 从零装（Go 1.27+、默认 `~/.apihub`、127.0.0.1:3111）、启动与自启、`ai_panel_setup` 写网关地址/管理令牌路径、由用户亲手录入上游 API key、模型池/席位分配/应用同步、用量口径与故障表。
    - `pi-tower-feishu/SKILL.md`：内置飞书专项——五席范围、扫码创建/手动凭据、首次私聊白名单、同会话与两端边界、富文本分段与降级、Claude 三按钮审批卡/审批方式、旧机器人补权限、脱敏排障。
    启用时逐个写入，升级覆盖有变化的文件；停用插件时只删除仍与插件写入内容一致的文件（用户改过就留着），且只移除空目录。三份都随 `package.json.files` 的 `skills` 目录发布。
@@ -198,7 +207,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 - **定位**：派塔台自带的飞书长连接适配器，不是安装/复用 DSH-IM；参考了它「长连接 + 按聊天映射会话 + 写共享记录」的思路，代码在本仓库 `feishu-im.js` 中独立实现。只接入五个席位：`claude`、`codex`、`pi`、`opencode`、`mcode`；Hermes / OpenClaw 不纳入（它们有官方飞书插件）。
 - **文件与真源**：凭据在 `~/.dsh/ai-panel-im.json`（每席 enabled / appId / appSecret / allowedOpenIds / allowGroups / typingPermission；Claude 另有 `approvalMode: 'ask' | 'full'`，缺省或非法值归一为 `ask`）；共享线程在 `~/.dsh/ai-panel-threads.json`。线程 key 为 `im:<cli>:<chatId>`，字段含 cli、title、sessionId、origin、feishu `{chatId, chatType, ownerOpenId}` 与消息列表（每条带 id、seq、ts、role、text、origin、senderName、feishuMessageId、error、tools、done 等）。
 - **同一会话**：同一个 `chat_id` 永远落到同一条线程；线程的原生 `sessionId` 只接受非空值、且不会被不同值覆盖。电脑端与飞书读写同一条线程：飞书回合把回复回发原聊天并写回服务端线程；电脑端发起的回合只写共享线程并在 Web 显示，**绝不调用飞书发送接口**。浏览器 localStorage 只是缓存，服务端线程为准，每 2.5 秒拉取增量。
-- **串行与历史**：每席一条 Promise 队列；`executeTurn` 先等电脑端 `BUSY_CLI` 结束（最多 15 分钟）并留 700ms 给桌面同步 sessionId，再调与 `/chat` 相同的 `runHeadlessChat` 执行引擎（合成 POST `/dsh-ai-panel/chat`，等 SSE `done`）。喂给 CLI 的历史只取 `seq ≤ 本轮用户消息 seq` 的前 40 条，避免并发排队时把后面的问题混进上一轮上下文。
+- **串行与历史**：每席一条 Promise 队列；`executeTurn` 先等电脑端 `BUSY_CLI` 结束（最多 10 分钟、最多 2 次尝试；等不到就回一条明确说明）并留 700ms 给桌面同步 sessionId，再调与 `/chat` 相同的 `runHeadlessChat` 执行引擎（合成 POST `/dsh-ai-panel/chat`，等 SSE `done`）。入队时若前面还有飞书消息或电脑端该席正忙，会先回一条排队提示。喂给 CLI 的历史只取 `seq ≤ 本轮用户消息 seq` 的前 40 条，避免并发排队时把后面的问题混进上一轮上下文。
 - **入站处理**：`@larksuiteoapi/node-sdk` 的 `WSClient` + `EventDispatcher` 订阅 `im.message.receive_v1`；按 `message_id` 去重 10 分钟；只认 `sender_type=user`；白名单为空时首个发消息者自动成为主人并写入 `allowedOpenIds`；群聊默认忽略，除非开启 `allowGroups` 且消息 @ 了机器人；首版只处理 `text`，其他类型回一条说明。回复文本按 3200 字分段发送。
 - **扫码创建机器人**：`lark.registerApp({ createOnly:true, appPreset, addons:{ scopes:{tenant:[im:message.p2p_msg:readonly, im:message.group_at_msg:readonly, im:message:send_as_bot, im:message.reactions:write_only]}, events:{items:{tenant:['im.message.receive_v1']}}, callbacks:{items:['card.action.trigger']} } })`，用 `qrcode` 生成二维码 dataURL 给前端；轮询成功拿到 `client_id/client_secret` 后自动保存并启动长连接。二维码 60 分钟过期，可取消/重试。
 - **输入提示（敲键盘的小黄人）**：飞书没有原生 typing 状态接口，采用「给用户入站消息加表情回应」：仅当该席 runtime `state === 'connected'` 且未关闭时，调用 `client.im.v1.messageReaction.create({ path:{message_id}, data:{reaction_type:{emoji_type:'OnIt'}} })`；回复发送完成或本轮失败后在 `finally` 里 `messageReaction.delete` 移除。离线不显示；创建请求有 8 秒兜底，超时后若晚到成功也会补删。缺权限（飞书错误 99991672）时静默降级、不影响回复，并把 `typingPermission` 记为 false。
@@ -215,8 +224,8 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 
 - **模块**：`updates.js`（`UPDATE_TARGETS` 七席：claude / codex / hermes / pi / openclaw / opencode / mcode）。`probeInstalledVersions` 对 npm 管理的 CLI 读其 package.json 的 name+version，读不到时执行 `<cli> --version`（8 秒超时、隐藏窗口、只读）；Hermes 解析 `v1.0.4+1248.g<sha>` 形式的版本与提交号。
 - **上游查询**：六家查 npm registry `/latest`（npmmirror 优先、npmjs 兜底）；Hermes 查 GitHub `releases/latest`（正式 release）与 `commits/main`（源码 main 提交是否前进）。`compareVersions` 逐段比较数字，兼容 semver 与日期版本；`1.0.4+1248.gxxxx` 的 git 距离后缀不参与比较，源码版另看提交 sha 是否变化。
-- **缓存与接口**：`createUpdateChecker` 内存缓存，成功 TTL 5 分钟、全失败 60 秒后重试、单请求 8 秒超时；`GET /dsh-ai-panel/updates`（`?refresh=1` 强制重查）返回 `{ ok, checkedAt, agents:{cli:{installed, installedRaw, installedCommit, latest, latestVersion, available, source, release?, main?, error?, warning?}}, updatable:[...] }`。不写盘、不自动升级、不改任何 CLI 配置。
-- **界面**：前端 `UPDATE_HUB` 每 5 分钟拉取一次；`UpgradeMark` 为绿色圆底向上箭头，title 说明「已装 x，最新 y」，`UpgradeTrailing` 通过宿主 `sidebar.panellist.trailing` 槽按席位 id 注册（非交互、装饰性 aria-hidden，展开态 `marginRight:28` 让出宿主图钉位置，折叠态贴图标右上角）；体检列表版本号后也渲染同款 `UpgradeMark`。无新版或无网络时不显示，不影响其它功能。
+- **缓存与接口**：`createUpdateChecker` 内存缓存，成功 TTL **2 小时**（`UPDATE_CHECK_TTL_MS`；插件启动时先只读查一次，不阻塞启动）、全失败 60 秒后重试、单请求 8 秒超时；`GET /dsh-ai-panel/updates`（`?refresh=1` 强制重查）返回 `{ ok, checkedAt, agents:{cli:{installed, installedRaw, installedCommit, latest, latestVersion, available, source, release?, main?, error?, warning?}}, updatable:[...] }`。不写盘、不自动升级、不改任何 CLI 配置。
+- **界面**：前端 `UPDATE_HUB` 在首次订阅（面板打开）时拉取一次，之后每 **2 小时**一轮；后台标签页不查，切回前台时若距上次超过 2 小时才补查；`UpgradeMark` 为绿色圆底向上箭头，title 说明「已装 x，最新 y」，`UpgradeTrailing` 通过宿主 `sidebar.panellist.trailing` 槽按席位 id 注册（非交互、装饰性 aria-hidden，展开态 `marginRight:28` 让出宿主图钉位置，折叠态贴图标右上角）；体检列表版本号后也渲染同款 `UpgradeMark`。无新版或无网络时不显示，不影响其它功能。
 
 ## 七个席位的收尾与滞留进程回收
 
@@ -224,6 +233,14 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 - 收尾 `completeTurn(code, graceMs)` 是幂等的：清 `BUSY_CLI` / `STEERABLE`、发最终事件与 `done`、结束 SSE、释放审批占位。正常退出仍以 `close`（stdout/stderr 已排空）为准，避免在 `exit` 时切掉尾部输出；`exit` 后 2 秒仍没有 `close` 才用真实退出码兜底。
 - 事件收尾后进程若还赖着不走，宽限期后 `killTree` 并记日志：`chat <cli>: 本轮已结束，但进程 <pid> 仍未退出，已回收`。Codex 沿用原来的 1.5 秒宽限，其余席位 8 秒（Claude 实测正常退出约 2.3 秒、Pi 约 1.2 秒、mcode 约 0.1 秒，所以宽限必须长于正常退出）。
 - 面板刷新后若服务端报告该席仍在跑，客户端会轮询 `/models` 的 `running`，进程一结束就自动清「工作中」并合并结果，不再需要等用户切换面板。
+
+## 并发自卡修复（1.89.0 起）
+
+- **断线兜底**：`turn-lifecycle.js` 的 `onClientDisconnect(res, handler)` 监听响应对象的 `close`（响应正常结束时不算），浏览器/标签页断开后 CLI 继续跑完；若一直不结束，孤儿上限（`config.orphanCapMs`，默认 2 小时）到点回收子进程，`finalizeTurn` 时清除定时器。
+- **定时任务超时**：每次定时任务带随机 `runToken`，5 分钟上限到点后标记 `BOT_ABORTED`、中止请求并 `stopBotRun` 真正终止该轮子进程；迟到启动的同 token 回合也会被拒绝，不再占着席位。
+- **飞书排队**：入队时若前面还有飞书消息或电脑端该席正忙，先回一条排队提示；每条最多等电脑端 10 分钟、最多 2 次尝试，等不到就明确回「电脑端还在运行，稍后再发」。
+- **浏览器共享队列**：排队消息按 `dsh-ai-panel-queue:<cli>` 存 localStorage，跨标签页通过 `storage` 事件共享；刷新后与 `/models` 的 `running` 对账并自动续发（15 秒 claim 防重发）；流式连接 45 秒没有心跳或新内容时给出等待提示。
+- 边界：上游 API 自身的限流/并发限制不在本侧修复范围，遇到 429 等只做清晰提示。
 
 ## 三条 Windows 坑（踩过，记在这儿）
 
