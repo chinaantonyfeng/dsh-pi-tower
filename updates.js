@@ -1,11 +1,11 @@
 /**
- * 派塔台 · 七席升级检查（只读）。
+ * 派塔台 · 八席升级检查（只读）。
  *
  * 只做两件事：问上游「最新版本是什么」，再看本机装的是什么；从不自动升级、
  * 不改任何 CLI 的配置、不把版本结果写盘。结果由调用方缓存。
  *
  * 数据来源（都是公开只读接口）：
- *   - 六家 npm 包：<registry>/<pkg>/latest 的 version（npmmirror 优先，npmjs 兜底）
+ *   - 七家 npm 包：<registry>/<pkg>/latest 的 version（npmmirror 优先，npmjs 兜底）
  *   - Hermes：GitHub releases/latest（正式版）+ commits/main（源码 main 频道的提交）
  *
  * 版本比较按「点分数字」逐段比，所以既适配 semver（1.10.0 < 1.11.0），
@@ -23,6 +23,7 @@ export const UPDATE_TARGETS = Object.freeze({
   openclaw: { label: 'OpenClaw', package: 'openclaw' },
   opencode: { label: 'OpenCode', package: 'opencode-ai' },
   mcode: { label: 'MiniMax Code', package: '@minimax-ai/code' },
+  kimi: { label: 'Kimi Code', package: '@moonshot-ai/kimi-code' },
 })
 
 const REGISTRIES = [

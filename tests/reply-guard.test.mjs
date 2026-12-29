@@ -176,9 +176,9 @@ test('source contract: every CLI text event goes through one reply guard and the
   assert.match(index, /writeEvent\(\{ kind: 'output-guard', issue \}\)/)
   assert.match(index, /failed: shouldQuarantineReply\(\{ cli, code, sawResult, completedNormally, payloadFailure \}\)/)
   assert.match(index, /event\.kind === 'output-guard'/)
-  // All assistant text producers still use the shared send() sink: mcode parser
-  // (1) + opencode/pi/claude/codex/hermes/openclaw (6).
-  assert.equal((index.match(/send\(\{ kind: 'text'/g) || []).length, 7)
+  // All assistant text producers still use the shared send() sink: mcode + kimi parsers
+  // (2) + opencode/pi/claude/codex/hermes/openclaw (6).
+  assert.equal((index.match(/send\(\{ kind: 'text'/g) || []).length, 8)
   assert.match(client, /event\.kind === 'output-guard'/)
   assert.match(client, /h\(ReplyGuardBlock, \{ issue: message\.replyIssue \}\)/)
   assert.match(client, /normalizeReplyMessage\(/)
@@ -213,7 +213,7 @@ test('OpenClaw failure envelopes cannot masquerade as a normal reply', () => {
 })
 
 test('explicit-end seats cannot pass exit code zero off as a normal completion', () => {
-  for (const cli of ['claude', 'codex', 'pi', 'mcode']) {
+  for (const cli of ['claude', 'codex', 'pi', 'mcode', 'kimi']) {
     assert.equal(shouldQuarantineReply({ cli, code: 0, completedNormally: false }), true, cli)
     assert.equal(shouldQuarantineReply({ cli, code: 0, completedNormally: true, sawResult: cli !== 'pi' }), false, cli)
     assert.equal(shouldQuarantineReply({ cli, code: 0, completedNormally: true, payloadFailure: 'meta.error' }), true, cli)

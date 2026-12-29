@@ -11,13 +11,13 @@ const client = read('client.js')
 const pkg = JSON.parse(read('package.json'))
 const logo80 = fs.readFileSync(path.join(root, 'brand', 'pi-tower-logo-80.png'))
 
-test('the shared seven-seat header puts the Pi TOWER mark before the brand and version', () => {
+test('the shared eight-seat header puts the Pi TOWER mark before the brand and version', () => {
   assert.equal(client.split("h('div', { className: 'ap-head' }").length - 1, 1,
     'the header should stay a single shared renderer for every seat')
   const head = client.slice(client.indexOf("h('div', { className: 'ap-head' }"))
   assert.match(head,
-    /h\('span', \{ className: 'ap-brandmark', title: '派塔台 · 一个界面接入 7 个 CLI agent' \},\s+h\(PiTowerMark\),\s+h\('span', \{ className: 'ap-brand' \}, '派塔台'\)\),\s+h\('span', \{ className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' \}, 'v91'\)/,
-    'logo → 派塔台 → v91 must stay together in the seat header')
+    /h\('span', \{ className: 'ap-brandmark', title: '派塔台 · 一个界面接入 8 个 CLI agent' \},\s+h\(PiTowerMark\),\s+h\('span', \{ className: 'ap-brand' \}, '派塔台'\)\),\s+h\('span', \{ className: 'ap-ver', title: '面板版本（用于确认新代码已加载）' \}, 'v92'\)/,
+    'logo → 派塔台 → v92 must stay together in the seat header')
   assert.equal(client.split("className: 'ap-brandmark-logo'").length - 1, 1,
     'one logo mark should be rendered in the shared header')
   assert.equal(client.split("h(PiTowerMark)").length - 1, 1,

@@ -1,12 +1,12 @@
 # PI TOWER（派塔台）
 
-在一个界面里调用七个 AI 编程命令行助手：**Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code**。
+在一个界面里调用八个 AI 编程命令行助手：**Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code / Kimi Code**。
 
 > 本项目是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**第三方插件**，
-> 不是 DeepSeek 官方出品，也未获其背书。当前版本 1.89.0 要求 DSH **≥ 0.4.0-rc.1**（已在 0.4.0-rc.1 上使用并验证）；
+> 不是 DeepSeek 官方出品，也未获其背书。当前版本 1.90.0 要求 DSH **≥ 0.4.0-rc.1**（已在 0.4.0-rc.1 上使用并验证）；
 > DSH 官方声明目前处于 developer preview，会有兼容性破坏性变更。
 
-![派塔台：七个 CLI 编程助手，一屏调度（商店界面示意）](assets/screens/shot-01-seats.png)
+![派塔台：八个 CLI 编程助手，一屏调度（商店界面示意）](assets/screens/shot-01-seats.png)
 
 <sub>商店插画中的界面与数据为自绘示意，详见 <a href="#安装">安装</a> 下方的素材说明。</sub>
 
@@ -14,7 +14,7 @@
 
 - **统一对话**：像聊天一样给任意一家派任务，支持会话续接、回顾、复制。
 - **模型中心**：一份通道清单统管六家的模型与通道（vectide / MiniMax 国内 / TeleAI；也支持指向你自己的 new-api 之类统一网关，按 `/v1/models` 实时目录选模型）。默认以各家 CLI 自己的配置为准 —— 只有你明确「设为默认」时才写回并先备份；MiniMax Code 保持用它自家的 MiniMax。
-- **模型枢纽（可选，需要 apihub 网关）**：在派塔台设置里直接管渠道 / 供应商、模型池，以及六个席位（Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode）各自能用哪些模型、默认模型和思维档位；点一次「应用并同步六席」，每席独立令牌、默认模型与模型表就写进各自 CLI 的配置（写前自动备份）。思维档位下拉从模型元数据读取，不让你手打。**MiniMax Code 直连 MiniMax 官方，不进枢纽、不发令牌、不记枢纽账**，在页面里单独一张固定卡片说明。1.87.1 起模型枢纽默认打开「总览与用量」：网关与管理接口状态、累计调用四指标、六席各自的调用次数 / Tokens / 成功率 / 平均耗时 / 最近活跃一眼可见；加载失败保留「立即重试」并自动轮询，apihub 稍后启动也能自己恢复。详见下文「模型枢纽」。
+- **模型枢纽（可选，需要 apihub 网关）**：在派塔台设置里直接管渠道 / 供应商、模型池，以及七个席位（Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / Kimi Code）各自能用哪些模型、默认模型和思维档位；点一次「应用并同步七席」，每席独立令牌、默认模型与模型表就写进各自 CLI 的配置（写前自动备份；Kimi Code 只写它自己的 ~/.kimi-code/config.toml，令牌仍只经环境变量注入）。思维档位下拉从模型元数据读取，不让你手打。**MiniMax Code 直连 MiniMax 官方，不进枢纽、不发令牌、不记枢纽账**，在页面里单独一张固定卡片说明。1.87.1 起模型枢纽默认打开「总览与用量」：网关与管理接口状态、累计调用四指标、七席各自的调用次数 / Tokens / 成功率 / 平均耗时 / 最近活跃一眼可见；加载失败保留「立即重试」并自动轮询，apihub 稍后启动也能自己恢复。详见下文「模型枢纽」。
 - **内置飞书 IM（可选）**：五个席位（Claude Code / Codex / Pi / OpenCode / MiniMax Code）可直接扫码接入自己的飞书机器人。飞书里发的消息由该席位回答并回发飞书，同时在派塔台留下完整记录；**同一个飞书聊天永远对应同一条线程与同一个 CLI 会话**，电脑端点开同一条会话就能接着聊。电脑端直接发的话只留在电脑端，不会发到飞书。详见下文「飞书接入」。
 - **飞书富文本与 Claude 审批卡片**：助手回复以飞书 Markdown 交互卡片发送（加粗、斜体、列表、链接、行内代码、代码块，过长自动分段，失败降级纯文本）。Claude 的飞书回合遇到需要授权的工具时，飞书聊天里会收到「**允许一次 / 拒绝 / 全部允许**」审批卡片；全部允许只放行当前这条 Claude 原生会话，新会话或重启后恢复逐次确认。飞书抽屉可把 Claude 审批方式设为「每次审批」（默认）或「全部放行」。其他四席仍按各自的放行档直接执行，不发审批卡。
 - **Codex 对话 ↔ 终端同步**：对话页和终端页签共用同一个 Codex 线程；在终端里继续聊，回到对话页会自动合并显示；从终端新建的会话也会把会话号回填到当前线程；两边同时占用同一会话时会明确提示，而不是误报「上一轮没退干净」。
@@ -25,13 +25,14 @@
 - **OpenUI 卡片（试验）**：输入 `/openui <问题>` 让模型用 OpenUI Lang 把回答画成可交互卡片，点卡片上的按钮可把诉求填回输入框再追问。试点功能，不保证省 token，默认不开启。
 - **审批卡片**：要动你的文件，先问过你。Claude 在电脑端和飞书端都支持「允许一次 / 拒绝 / 全部允许」；其他 CLI 按各自的放行档位执行。
 - **状态可见**：侧栏状态点、「谁在飞」浮标、右侧提问刻度。
-- **收尾不靠进程「自觉」**：七个席位都以自己「本轮结束」的信号收尾（Claude 的 `result`、Pi 的 `agent_settled`、Codex 的 `turn.completed` / `turn.failed`、MiniMax Code 的 `exec.completed`，其余三家以输出流结束为准），进程若迟迟不退出会在宽限期后回收并记日志 —— 不会出现「CLI 已经答完、面板还一直显示工作中」。
+- **收尾不靠进程「自觉」**：八个席位都以自己「本轮结束」的信号收尾（Claude 的 `result`、Pi 的 `agent_settled`、Codex 的 `turn.completed` / `turn.failed`、MiniMax Code 的 `exec.completed`、Kimi Code 的 `session.resume_hint`，其余三家以输出流结束为准），进程若迟迟不退出会在宽限期后回收并记日志 —— 不会出现「CLI 已经答完、面板还一直显示工作中」。
 - **长任务异常输出保护（1.88.0）**：七席共用同一个输出保护层。模型回复陷入明显重复循环、超过安全展示上限，或在报错/中止/提前断线后只留下半截时，派塔台会收起异常正文并显示清楚的「模型输出异常」警告卡，不把退化文字铺成正常答复，也不让人误以为是界面排版坏了。已经执行的工具、落盘文件、改动与产物仍保留；历史回放、共享线程、复制、导出与飞书同步同样清洗。它是显示与收尾防护，不改变模型，也不能保证替代对上游生成质量的修复；旧线程若已被原生 CLI 写入坏上下文，仍建议新开对话或从出错前正常轮分叉。
 - **用户短消息不再无谓折行（1.88.1）**：自己的气泡按文字自然宽度显示，上限放在右侧消息列而不是会随内容收缩的气泡自身，约 40 字的单行短消息不会再被提前挤成两行；较长内容仍自然折行，右对齐与配色不变。面板徽标为 **v89**。
 - **DSH 版本声明更新（1.88.2）**：派塔台当前在 DSH 0.4.0-rc.1 上使用并验证；本版起 README、技能说明与包内 `engines.dsh` 统一要求 DSH ≥ 0.4.0-rc.1，面板徽标为 **v90**。只更新版本声明与文档，业务功能不变。
 - **品牌 logo、思维强度滑杆与并发自卡修复（1.89.0）**：顶栏「派塔台」前显示定稿品牌 logo（深蓝圆角终端窗 + 暖橙提示符 + 薄荷绿光标），包图标与随包 `brand/` 资源同步更新；输入框下方工具条里，**模型下拉后紧跟「思维 · 当前档位」按钮**，点开浮出强度滑杆（刻度点、渐变填充、白色圆形滑块，拖动时实时预览、松手才生效，键盘与 Esc 可用），档位按各席 CLI 实际支持显示为中文；输入框上方的四个快捷按钮已移除（空状态三张示例卡与「＋」菜单保留）；七席版本检查成功缓存改为 **2 小时**（启动时查一次，页面隐藏不查）；并发自卡修复：浏览器断开后孤儿进程按上限（默认 2 小时）回收、定时任务 5 分钟超时真正停掉子进程、飞书入队先提示排队/等待上限 10 分钟、浏览器共享队列跨标签页与刷新自动续发、流式 45 秒无心跳给出等待提示。面板徽标为 **v91**。
+- **Kimi Code 第八席、模型枢纽第七席与界面精修（1.90.0）**：新增席位 **Kimi Code**（统一对话 / 终端 / 体检 / 升级提示 / 模型下拉 / 思维档位，用户指定的官方 Kimi 图标）；模型枢纽扩到 **七席**（新增 Kimi 用量卡与 `win-kimi` 独立令牌，拓扑图 7 节点 3+3+1 居中、用量卡 7 张）；模型枢纽视觉统一为安静管理台（去渐变/光斑/毛玻璃，暖橙主行动、薄荷绿正常态，语义色保留）；席位面板 unslop 精修（更多菜单收纳次级动作、内联线条图标、统一字号/圆角）。面板徽标为 **v92**。
 - **运维小工具**：体检（`/health`）、自动任务（`/bots`）、角色（`/persona`）、诊断（`/diag`）。
-- **七席升级提示**：只读检查七个 CLI 是否有新版本；有新版时在左侧栏该席位行尾和体检列表里显示绿色向上小箭头，鼠标悬停可见「已装 → 最新」。只提示、不自动升级。详见下文「七席升级提示」。
+- **八席升级提示**：只读检查八个 CLI 是否有新版本；有新版时在左侧栏该席位行尾和体检列表里显示绿色向上小箭头，鼠标悬停可见「已装 → 最新」。只提示、不自动升级。详见下文「八席升级提示」。
 - **自动发现**：装好插件就能找到本机已装的 CLI；没装的会告诉你怎么装。
 - **随附三份技能**：启用插件后自动装到 DSH 用户技能目录 `~/.dsh/skills/` —— `pi-tower`（主入口：装机、自检、直连配置与排障）、`pi-tower-model-hub`（模型枢纽：apihub 安装、接线、渠道 / 模型池 / 同步 / 用量与诊断）、`pi-tower-feishu`（内置飞书：扫码或手动凭据、白名单、同会话、富文本、审批卡与排障）。用户只需自备上游 API key；助手照手册代做其余接线，但密钥由用户本人录入、不经过对话。
 
@@ -50,12 +51,12 @@
    - **手动**：把本仓库下载或克隆到本机任意目录（例如 `D:\dsh-pi-tower`），
      在 DSH 里 **插件（Plugins）→ 添加插件（Add plugin）** 选这个目录。
 3. 重启 DSH（或在插件页把派塔台关一次再开），然后对 DSH 说：
-   「照 pi-tower 技能帮我把七家装好并配好模型」。
+   「照 pi-tower 技能帮我把八家装好并配好模型」。
    你只需要提供一个 API key，并同意它代你跑安装命令。
 
 > **给 DSH agent**：安装后如果提示有依赖的构建脚本待允许（`node-pty`），把脚本名给用户看、得到同意后再重试
 > （插件页「允许这些脚本并重试」，或 `install_bundle` 的 `approvedBuilds`）。
-> 装完请读 `skills/pi-tower/SKILL.md` 并照它装七家 CLI、配模型：每一步先把命令给用户看并得到同意，密钥不要回显。需要模型枢纽或内置飞书时，主技能会路由到随附的 `skills/pi-tower-model-hub/SKILL.md` 与 `skills/pi-tower-feishu/SKILL.md`。
+> 装完请读 `skills/pi-tower/SKILL.md` 并照它装八家 CLI、配模型：每一步先把命令给用户看并得到同意，密钥不要回显。需要模型枢纽或内置飞书时，主技能会路由到随附的 `skills/pi-tower-model-hub/SKILL.md` 与 `skills/pi-tower-feishu/SKILL.md`。
 > 以后要更新，就换成 main 的新提交号再装一次（只有钉完整提交号的 Git 来源才能更新）。
 
 > **权限与边界**：派塔台 1.87.2 起把全部浏览器业务路由显式声明为需要 DSH 宿主认证，并声明对 `connection` 的依赖；唯一匿名入口是供本机 Claude CLI 回传工具审批的 MCP 回调，它在 DSH 0.4.0-rc.1 上也受 Host/Origin 来源检查约束，处理器只接受回环来源并要求当轮随机 UUID。飞书入站走进程内桥接，不开放公网回调端口。详细说明与版本变更见 [docs/DETAIL.md](docs/DETAIL.md)。
@@ -67,7 +68,7 @@
 - DeepSeek Harness（当前在 0.4.0-rc.1 上使用并验证）
 - Node.js（`node-pty` 是原生模块；若终端页签提示未安装，在插件目录执行 `npm i`）
 - npm 依赖（`npm i` 自动安装）：`node-pty`、`@xterm/xterm`、`@xterm/addon-fit`，以及飞书接入用的 `@larksuiteoapi/node-sdk`、`qrcode`
-- 七家 CLI 各自安装（命令表在 `skills/pi-tower/SKILL.md`）
+- 八家 CLI 各自安装（命令表在 `skills/pi-tower/SKILL.md`）
 - 可选：apihub 网关（只在使用「模型枢纽」时需要，见下一节）
 
 ## 模型枢纽（可选，需要 apihub 网关）
@@ -81,14 +82,14 @@
 
    ```yaml
    router:
-     baseUrl: 'http://127.0.0.1:3111'   # 六家 CLI 的 baseUrl 与枢纽管理接口同址
+     baseUrl: 'http://127.0.0.1:3111'   # 七家枢纽 CLI 的 baseUrl 与枢纽管理接口同址
      tokenEnv: LLM_ROUTER_KEY           # 公共回退令牌所在的凭据名（各席用自己的令牌时会被覆盖）
    hubAdminTokenFile: '<apihub 数据目录>/hub.tok'
    ```
 
-   也可以把 `hubAdminTokenFile` 换成在 DSH 凭据库设置 `HUB_ADMIN_TOKEN`（或写 `router.adminTokenFile`）。1.87.1 起还可以让 `ai_panel_setup` 的 `mode:"apply"` 传入 `hubBaseUrl`（网关地址）与 `hubAdminTokenFile`（令牌文件绝对路径）：工具只写这两个非密钥值到派塔台自己的配置，只检查文件存在、不读取内容，不接收任何令牌明文，也不会替你安装网关、填上游 key 或同步六席。
-3. 重载插件后打开左侧「模型枢纽」（默认是「总览与用量」，要改配置时切到对应分区）：**渠道 / 供应商**（名称、协议、baseUrl、API key、优先级、启用）→ **模型池**（上游模型 id、显示名、上下文长度）→ **席位分配**（勾选每席可用模型、选默认模型与思维档位）→ **同步与记录** 里点「应用并同步六席」。
-4. 同步会为六个席位各建一个 apihub agent 与独立令牌（`zh-…`，只存在本机 `~/.dsh/ai-panel-hub.json`，页面只显示尾号），并把令牌 / 默认模型 / 模型表写进 Claude Code、Codex、Hermes、Pi、OpenClaw、OpenCode 的配置，全部写前备份。**OpenClaw 的网关是独立常驻服务**，它读 `~/.openclaw/.env` 的 `LLM_ROUTER_KEY`，同步时会一并更新该键并在没有 OpenClaw 轮次运行时重启它的网关。
+   也可以把 `hubAdminTokenFile` 换成在 DSH 凭据库设置 `HUB_ADMIN_TOKEN`（或写 `router.adminTokenFile`）。1.87.1 起还可以让 `ai_panel_setup` 的 `mode:"apply"` 传入 `hubBaseUrl`（网关地址）与 `hubAdminTokenFile`（令牌文件绝对路径）：工具只写这两个非密钥值到派塔台自己的配置，只检查文件存在、不读取内容，不接收任何令牌明文，也不会替你安装网关、填上游 key 或同步七席。
+3. 重载插件后打开左侧「模型枢纽」（默认是「总览与用量」，要改配置时切到对应分区）：**渠道 / 供应商**（名称、协议、baseUrl、API key、优先级、启用）→ **模型池**（上游模型 id、显示名、上下文长度）→ **席位分配**（勾选每席可用模型、选默认模型与思维档位）→ **同步与记录** 里点「应用并同步七席」。
+4. 同步会为七个席位各建一个 apihub agent 与独立令牌（`zh-…`，只存在本机 `~/.dsh/ai-panel-hub.json`，页面只显示尾号），并把令牌 / 默认模型 / 模型表写进 Claude Code、Codex、Hermes、Pi、OpenClaw、OpenCode、Kimi Code 的配置（Kimi 的模型别名表与 `default_model` 写进 `~/.kimi-code/config.toml`，令牌只在子进程环境注入），全部写前备份。**OpenClaw 的网关是独立常驻服务**，它读 `~/.openclaw/.env` 的 `LLM_ROUTER_KEY`，同步时会一并更新该键并在没有 OpenClaw 轮次运行时重启它的网关。
 5. MiniMax Code（mcode）不支持外来 API，**不参与**这套分配：它继续直连 MiniMax 官方，用自己的配置和官方模型（MiniMax-M4 / MiniMax-M3.1-Flash / DeepSeek-Flash，以已装版本为准）。
 
 > 安全提醒：枢纽的席位令牌与上游 API key 都是凭据。派塔台不回显上游 key 明文；`ai-panel-hub.json`、各 CLI 的配置备份与 `hub.tok` 都不要提交到公开仓库。
@@ -128,9 +129,9 @@
 - 审批卡片按钮只携带一次性随机 token，不暴露内部审批编号；回调会核对白名单操作者、同一个聊天与同一张卡片消息，重复点击不会重复放行。审批临时状态只在当前进程内，不落盘。
 - 飞书长连接由本机主动连出，无需公网回调地址；依赖 `@larksuiteoapi/node-sdk` 与 `qrcode`（`npm i` 安装，不随仓库分发源码）。
 
-## 七席升级提示（只读）
+## 八席升级提示（只读）
 
-- 面板定期检查七个 CLI 是否有新版：六家 npm 包（Claude Code / Codex / Pi / OpenClaw / OpenCode / MiniMax Code）查询 npm registry 的 `latest`（npmmirror 优先、npmjs 兜底）；Hermes 查询 GitHub `releases/latest` 与 `commits/main`，同时识别正式 release 更新与 main 源码提交前进。
+- 面板定期检查八个 CLI 是否有新版：七家 npm 包（Claude Code / Codex / Pi / OpenClaw / OpenCode / MiniMax Code / Kimi Code（`@moonshot-ai/kimi-code`））查询 npm registry 的 `latest`（npmmirror 优先、npmjs 兜底）；Hermes 查询 GitHub `releases/latest` 与 `commits/main`，同时识别正式 release 更新与 main 源码提交前进。
 - 已装版本来自各 CLI 的 npm manifest 或 `<cli> --version`；版本比较兼容 semver 与日期版本（如 `2026.12.10 → 2026.12.20`）。
 - 有新版时：左侧栏该席位行尾出现**绿色向上小箭头**（悬停提示「已装 x，最新 y」；位于 DSH 图钉左侧，折叠栏贴在图标角上），面板「体检」列表的版本号旁也有同款箭头；已是最新则不显示。
 - 检查结果在服务端缓存 **2 小时**（插件启动时先只读查一次；全部失败 60 秒后重试），前端每 2 小时刷新一次且仅在页面可见时检查，切回前台距上次超过 2 小时才补查；`GET /dsh-ai-panel/updates?refresh=1` 可强制重查。网络不可达只是不显示箭头，不影响对话。
@@ -138,35 +139,35 @@
 
 ## 已知限制
 
-- 七家 CLI 的安装命令**尚未在全新机器上逐一验证**。
+- 八家 CLI 的安装命令**尚未在全新机器上逐一验证**。
 - Hermes 选默认模型需要用户交互（`hermes model`）。
 - Codex 的 `wire_api` 取值依服务商而定。
 - MiniMax Code（mcode）仍在 0.x，参数与输出格式可能变化；面板不列出它的历史会话；面板只保证把图片随 `--file` 送到，**模型看不看得见图由模型决定**。
-- 图片附件目前只接入了四家（Codex、Claude Code、Hermes、MiniMax Code）；Pi、OpenCode、OpenClaw 的图片暂时传不过去。
+- 图片附件目前只接入了四家（Codex、Claude Code、Hermes、MiniMax Code）；Pi、OpenCode、OpenClaw、Kimi Code 的图片暂时传不过去。
 - 面板**只读**密钥（DSH 凭据库 / 环境变量 / `~/.mmx/config.json`），从不写入任何一家的记忆库。
-- 「模型枢纽」的同步是**用户明确点击「应用并同步六席」**时才会写各 CLI 配置的例外（写前备份；上游 key 只写进 apihub，由它加密存库）。
+- 「模型枢纽」的同步是**用户明确点击「应用并同步七席」**时才会写各 CLI 配置的例外（写前备份；上游 key 只写进 apihub，由它加密存库）。
 - 交付产物通道**只读**，只允许读取各家自己工作目录里的白名单类型文件；代码类文件只打开所在文件夹、不会被执行；产物卡片识别回答里写出的绝对路径，此外「本轮产物」按修改时间自动发现，并用目录 / 文件名启发式过滤内部文件（不判断内容级相关性，策划稿等自己起名像交付物的文件仍可能列出）。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `index.js` | 服务端：七个 agent 的接入、路由、自动发现 |
+| `index.js` | 服务端：八个 agent 的接入、路由、自动发现 |
 | `turn-lifecycle.js` | 浏览器断开后的兜底：只监听响应对象的 `close`，让孤儿进程按上限回收 |
 | `client.js` | 面板界面 |
 | `feishu-im.js` | 内置飞书 IM：服务端共享线程存储、长连接适配器、扫码创建机器人与输入提示表情 |
-| `updates.js` | 七席升级检查：npm / GitHub 最新版本查询、已装版本探测与比较（只读，2 小时缓存） |
+| `updates.js` | 八席升级检查：npm / GitHub 最新版本查询、已装版本探测与比较（只读，2 小时缓存） |
 | `model-hub.js` | 模型中心：路由目录同步、各家模型表与默认模型写入 |
-| `hub-admin.js` | 模型枢纽后端：apihub 管理代理、渠道 / 模型 / 席位分配、六席令牌与配置同步 |
+| `hub-admin.js` | 模型枢纽后端：apihub 管理代理、渠道 / 模型 / 席位分配、七席令牌与配置同步 |
 | `discover.js` | 在本机寻找已安装 CLI 的可执行文件 |
 | `artifacts.js` | 交付产物的只读服务（文件预览、清单、打开所在文件夹） |
 | `cordis.patch.yml` | DSH 插件挂载配置 |
-| `icons/` | 七家 CLI 的标识图标（第三方，详见第三方声明） |
+| `icons/` | 八家 CLI 的标识图标（第三方，详见第三方声明） |
 | `brand/` | 派塔台定稿品牌图（1024 / 512 / 180 / 80 / 40 PNG 与说明）；插件图标导出为 180px 版本 |
 | `static/` | 捆绑的前端资源：xterm，以及 OpenUI 试验功能的浏览器渲染包（第三方，详见第三方声明） |
-| `skills/pi-tower/SKILL.md` | 主技能（v1.89.0）：装机、自检、直连配置与新版能力入口（给 DSH agent 读） |
-| `skills/pi-tower-model-hub/SKILL.md` | 模型枢纽专项技能（v1.89.0）：apihub 安装接线、渠道 / 模型池 / 六席同步、用量口径与排障 |
-| `skills/pi-tower-feishu/SKILL.md` | 内置飞书专项技能（v1.89.0）：扫码 / 手动凭据、白名单、同会话、富文本、Claude 审批卡与排障 |
+| `skills/pi-tower/SKILL.md` | 主技能（v1.90.0）：装机、自检、直连配置与新版能力入口（给 DSH agent 读） |
+| `skills/pi-tower-model-hub/SKILL.md` | 模型枢纽专项技能（v1.90.0）：apihub 安装接线、渠道 / 模型池 / 七席同步、用量口径与排障 |
+| `skills/pi-tower-feishu/SKILL.md` | 内置飞书专项技能（v1.90.0）：扫码 / 手动凭据、白名单、同会话、富文本、Claude 审批卡与排障 |
 | `docs/DETAIL.md` | 详细说明 |
 
 ## 许可与政策

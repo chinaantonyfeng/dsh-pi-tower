@@ -41,7 +41,7 @@ test('the fix does not alter assistant canvas styling or duplicate user bubbles'
 
 test('package metadata declares the new UI iteration and includes this regression', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.89.0')
+  assert.equal(pkg.version, '1.90.0')
   assert.match(pkg.scripts.test, /tests\/user-bubble-style\.test\.mjs/)
-  assert.match(client, /className: 'ap-ver'[^\n]*'v91'/)
+  assert.match(client, /className: 'ap-ver'[^\n]*'v92'/)
 })

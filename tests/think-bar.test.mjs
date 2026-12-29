@@ -30,7 +30,8 @@ test('思维模式是模型下拉后面的触发按钮，旧的第二行横滑�
   assert.doesNotMatch(client, /\.ap-thinkbar\{/, '旧轨道样式必须移除')
   assert.match(client, /h\('select', \{\s*className: 'ap-model',/, '模型选择仍是原生下拉菜单')
   assert.match(client, /className: 'ap-perm'/, '权限仍是下拉菜单')
-  assert.match(client, /h\(ThinkPicker, \{\s*thinking,\s*options: thinkingOptions,\s*onChange: \(value\) => store\.set\(\{ thinking: value \}\),\s*\}\)/, '思维模式必须回写原来的 thinking 字段')
+  assert.match(client, /h\(ThinkPicker, \{\s*thinking,\s*options: thinkingOptions,\s*onChange: changeThinking,\s*\}\)/, '思维模式必须回写原来的 thinking 字段（经 changeThinking 统一处理，Kimi 还要落盘）')
+  assert.match(client, /const changeThinking = \(value\) => \{\s*const previous = thinking;\s*store\.set\(\{ thinking: value \}\);\s*if \(cli !== 'kimi'\) return;/, 'changeThinking 仍写原来的 thinking 字段，只有 Kimi 额外落盘')
   // 顺序：模型下拉 → 思维按钮 → 权限下拉
   const modelAt = client.indexOf("h('option', { value: '__custom' }, '自定义…')")
   const thinkAt = client.indexOf('h(ThinkPicker, {')
@@ -42,21 +43,21 @@ test('思维模式是模型下拉后面的触发按钮，旧的第二行横滑�
   assert.match(client, /if \(thinking && !list\.includes\(thinking\)\) list\.push\(thinking\)/, '旧配置里的档位不能消失')
 })
 
-test('触发按钮像工具条控件一样紧凑，打开时有高亮和箭头翻转', () => {
+test('触发按钮像工具条控件一样紧凑，高亮走品牌暖橙变量，没有青色发光', () => {
   const trigger = rule('.ap-effort-trigger')
   assert.match(trigger, /display:inline-flex/)
   assert.match(trigger, /height:26px/)
-  assert.match(trigger, /border-radius:7px/)
+  assert.match(trigger, /border-radius:8px/)
   assert.match(trigger, /white-space:nowrap/)
-  assert.match(rule('.ap-effort-trigger:hover'), /rgba\(56,189,248,\.45\)/)
-  assert.match(rule('.ap-effort-trigger:focus-visible'), /box-shadow:0 0 0 2px rgba\(56,189,248,\.25\)/)
-  assert.match(rule('.ap-effort-trigger.is-open'), /border-color:rgba\(56,189,248,\.65\)/)
+  assert.match(rule('.ap-effort-trigger:hover'), /border-color:var\(--ap-accent-line\);background:var\(--ap-accent-soft\)/)
+  assert.match(rule('.ap-effort-trigger:focus-visible'), /box-shadow:0 0 0 2px var\(--ap-accent-ring\)/)
+  assert.match(rule('.ap-effort-trigger.is-open'), /border-color:var\(--ap-accent-line\);background:var\(--ap-accent-soft\)/)
   assert.match(rule('.ap-effort-trigger.is-open .ap-effort-trigger-caret'), /transform:rotate\(180deg\)/)
-  assert.match(rule('.ap-effort-trigger.is-set .ap-effort-gauge,.ap-effort-trigger.is-open .ap-effort-gauge'), /color:#38bdf8/)
+  assert.match(rule('.ap-effort-trigger.is-set .ap-effort-gauge,.ap-effort-trigger.is-open .ap-effort-gauge'), /color:var\(--ap-accent\)/)
   assert.match(client, /className: `ap-effort-trigger\$\{open \? ' is-open' : ''\}\$\{thinking \? ' is-set' : ''\}`/)
 })
 
-test('强度面板挂在 body 上，带渐变填充、刻度点与白色圆形滑块', () => {
+test('强度面板挂在 body 上，带纯色暖橙填充、刻度点与白色圆形滑块（不发光）', () => {
   const pop = rule('.ap-effort-pop')
   assert.match(pop, /position:fixed/)
   assert.match(pop, /width:300px/)
@@ -64,11 +65,14 @@ test('强度面板挂在 body 上，带渐变填充、刻度点与白色圆形�
   assert.match(pop, /z-index:2147483500/)
   assert.ok(globalCss.includes('.ap-effort-pop{'), '浮层样式必须写在会注入 head 的 GLOBAL_CSS 里')
   assert.ok(globalCss.includes('.ap-effort-trigger{'), '触发按钮样式也在 GLOBAL_CSS 里')
+  assert.match(globalCss, /--ap-accent:#d99a6c/, '品牌暖橙 token 在 GLOBAL_CSS 里定义')
+  assert.match(globalCss, /--ap-ok:#7ee0c6/, '品牌薄荷绿 token 在 GLOBAL_CSS 里定义')
   const track = rule('.ap-effort-track')
   assert.match(track, /border-radius:999px/)
   assert.match(track, /overflow:hidden/)
   const fill = rule('.ap-effort-fill')
-  assert.match(fill, /linear-gradient\(90deg,#7dd3fc,#38bdf8\)/)
+  assert.match(fill, /background:var\(--ap-accent\)/)
+  assert.doesNotMatch(fill, /gradient/, '滑杆填充是纯色，不再是渐变')
   assert.match(fill, /clip-path:inset\(0 calc\(\(1 - var\(--ap-effort-fill,0\)\) \* 100%\) 0 0\)/)
   assert.match(rule('.ap-effort-dots'), /justify-content:space-between/)
   assert.match(rule('.ap-effort-dot'), /width:3px;height:3px;border-radius:50%/)
@@ -82,8 +86,9 @@ test('强度面板挂在 body 上，带渐变填充、刻度点与白色圆形�
   assert.match(rule('.ap-effort-range::-webkit-slider-thumb'), /width:22px;height:22px/)
   assert.match(rule('.ap-effort-range::-webkit-slider-thumb'), /border-radius:50%/)
   assert.match(rule('.ap-effort-range::-webkit-slider-thumb'), /background:#ffffff/)
-  assert.match(rule('.ap-effort-range:focus-visible::-webkit-slider-thumb'), /box-shadow:0 0 0 3px rgba\(56,189,248,\.45\)/)
-  assert.match(rule('.ap-effort-slider.is-dragging .ap-effort-range::-webkit-slider-thumb'), /0 0 14px rgba\(56,189,248,\.55\)/)
+  assert.match(rule('.ap-effort-range:focus-visible::-webkit-slider-thumb'), /box-shadow:0 0 0 3px var\(--ap-accent-ring\),0 1px 4px rgba\(0,0,0,\.45\)/)
+  assert.equal(rule('.ap-effort-slider.is-dragging .ap-effort-range::-webkit-slider-thumb'), '', '拖动时不再有发光圈')
+  assert.equal(rule('.ap-effort-slider.is-dragging .ap-effort-range::-moz-range-thumb'), '', 'Firefox 拖动时也不发光')
   assert.match(rule('.ap-effort-range::-moz-range-thumb'), /border-radius:50%/)
 })
 
@@ -159,7 +164,7 @@ test('滑杆交互：拖动只预览、松手才写入；键盘、Esc、点外�
 
 test('package metadata 保持版本号并把本回归加入测试脚本', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.89.0')
+  assert.equal(pkg.version, '1.90.0')
   assert.match(pkg.scripts.test, /tests\/think-bar\.test\.mjs/)
-  assert.match(client, /className: 'ap-ver'[^\n]*'v91'/)
+  assert.match(client, /className: 'ap-ver'[^\n]*'v92'/)
 })

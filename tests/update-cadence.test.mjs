@@ -11,6 +11,7 @@ const read = (name) => fs.readFileSync(path.join(root, name), 'utf8')
 const INSTALLED = {
   claude: { version: '1.0.0' }, codex: { version: '1.0.0' }, hermes: { version: '1.0.0' },
   pi: { version: '1.0.0' }, openclaw: { version: '1.0.0' }, opencode: { version: '1.0.0' }, mcode: { version: '1.0.0' },
+  kimi: { version: '1.0.0' },
 }
 
 test('version checks are cached for two hours and a manual force still refreshes immediately', async () => {
@@ -35,25 +36,25 @@ test('version checks are cached for two hours and a manual force still refreshes
 
     const first = await checker.get()
     assert.equal(first.ok, true)
-    assert.equal(calls.length, 8, 'one round is six npm packages plus two GitHub endpoints')
+    assert.equal(calls.length, 9, 'one round is seven npm packages plus two GitHub endpoints')
     assert.equal(first.updatable.length, 0)
 
     // Within two hours: served from memory, no upstream traffic at all.
     now += 60 * 60 * 1000
     const second = await checker.get()
-    assert.equal(calls.length, 8)
+    assert.equal(calls.length, 9)
     assert.equal(second, first)
 
     // Just after two hours: exactly one fresh round.
     now += 60 * 60 * 1000 + 1
     const third = await checker.get()
-    assert.equal(calls.length, 16)
+    assert.equal(calls.length, 18)
     assert.notEqual(third.checkedAt, first.checkedAt)
 
     // An explicit refresh (?refresh=1) still ignores the cache.
     now += 1000
     await checker.get({ force: true })
-    assert.equal(calls.length, 24)
+    assert.equal(calls.length, 27)
   } finally {
     globalThis.fetch = original
   }

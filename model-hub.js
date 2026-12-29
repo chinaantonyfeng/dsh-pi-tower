@@ -181,6 +181,11 @@ export function syncRouterModels(config) {
       }
     }
   } catch (error) { report.push({ cli: 'hermes', ok: false, error: String(error?.message ?? error) }) }
+  // kimi: config.toml 的 [providers.apihub] 与 [models."apihub/<id>"] 别名表跟着目录走（默认模型不动）
+  try {
+    const r = writeKimiConfig(hubProviders(config), config)
+    report.push({ cli: 'kimi', ok: true, ...r })
+  } catch (error) { report.push({ cli: 'kimi', ok: false, error: String(error?.message ?? error) }) }
   LAST_SYNCED_SIG = sig
   return { ok: true, changed: true, count: models.length, report }
 }
@@ -475,6 +480,92 @@ function syncClaude(hub, config) {
   return applyClaude(hub, config, provider.key, model)
 }
 
+/** Kimi Code 的 config.toml（默认 ~/.kimi-code；KIMI_CODE_HOME 或 config.kimiHome 可覆盖）。 */
+function kimiConfigFile(config) {
+  const home = String(config?.kimiHome ?? '').trim() || process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code')
+  return path.join(home, 'config.toml')
+}
+
+/**
+ * Kimi Code（枢纽第七席）：它的模型目录写在它自己的 config.toml 里 ——
+ *   [providers.apihub]  type = "openai" / base_url / api_key_env（路由在 Kimi 侧固定叫 apihub）
+ *   [models."apihub/<id>"]  provider / model / max_context_size
+ * 这里只重写 [models.*] 表与受管的 [providers.<pname>] 段，其余内容（注释、[thinking]、
+ * 别家 provider）原样保留；写前备份。options.defaultModel 是裸模型 id（如
+ * deepseek-v4.1-flash-1214），给了就写成顶层 default_model；没给且现有默认仍有效就保留。
+ * 别名表与 default_model 都放在第一个表头之前，避免落进上一个表里。
+ */
+export function writeKimiConfig(hub, config, options = {}) {
+  const file = kimiConfigFile(config)
+  let text = ''
+  try { text = fs.readFileSync(file, 'utf8') } catch { /* 首次写入由同步创建 */ }
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const providers = (Array.isArray(hub) ? hub : []).filter((p) => p && Array.isArray(p.models) && p.models.length > 0)
+  if (!providers.length) throw new Error('没有可写的 Kimi 模型目录（枢纽模型清单为空）')
+  const pnameOf = (provider) => (provider.key === 'router' ? 'apihub' : String(provider.key))
+  const managed = [...new Set(providers.map(pnameOf))]
+  // 1) 去掉旧的 [models.*] 与受管 [providers.<pname>] 段，其余原样留下
+  const kept = []
+  let skipping = false
+  for (const line of text.split(/\r?\n/)) {
+    const single = /^\s*\[([^\[\]]+)\]\s*(?:#.*)?$/.exec(line)
+    const arrayTable = /^\s*\[\[/.test(line)
+    if (single) {
+      const name = single[1].trim()
+      skipping = /^models\./.test(name) || managed.some((p) => name === `providers.${p}` || name === `providers."${p}"`)
+    } else if (arrayTable) skipping = false
+    if (!skipping) kept.push(line)
+  }
+  const headLines = kept.join(eol).replace(/^[ \t]*default_model[ \t]*=[ \t]*"[^"]*"[ \t]*$/m, '').split(eol)
+  while (headLines.length && headLines[headLines.length - 1].trim() === '') headLines.pop()
+  // 2) 新别名表
+  const blocks = []
+  const aliases = []
+  for (const provider of providers) {
+    const pname = pnameOf(provider)
+    const baseUrl = String(provider.openaiBaseUrl ?? provider.anthropicBaseUrl ?? '').trim()
+    const apiKeyEnv = String(provider.apiKeyEnv ?? '').trim() || 'LLM_ROUTER_KEY'
+    blocks.push(`[providers.${pname}]`, 'type = "openai"', `base_url = "${baseUrl}"`, `api_key_env = "${apiKeyEnv}"`, '')
+    for (const id of provider.models) {
+      const alias = `${pname}/${id}`
+      aliases.push(alias)
+      blocks.push(`[models."${alias}"]`, `provider = "${pname}"`, `model = "${id}"`, `max_context_size = ${ctxOf(id)}`, '')
+    }
+  }
+  // 3) default_model：指定了就用指定的；否则保留现有（仍有效时），失效才回落第一个别名
+  const current = /^[ \t]*default_model[ \t]*=[ \t]*"([^"]*)"/m.exec(text)?.[1] ?? ''
+  let defaultAlias = ''
+  if (String(options.defaultModel ?? '').trim()) {
+    const wanted = String(options.defaultModel).trim()
+    defaultAlias = aliases.find((a) => a === wanted || a.endsWith(`/${wanted}`)) ?? ''
+    if (!defaultAlias) throw new Error(`Kimi Code：默认模型「${wanted}」不在枢纽模型清单里`)
+  }
+  if (!defaultAlias) defaultAlias = aliases.includes(current) ? current : aliases[0]
+  // 4) 组装：default_model 放在第一个表头之前（顶层键），再接所有表
+  const outLines = []
+  const firstTable = headLines.findIndex((l) => /^\s*\[/.test(l))
+  if (firstTable >= 0) {
+    outLines.push(...headLines.slice(0, firstTable))
+    while (outLines.length && outLines[outLines.length - 1].trim() === '') outLines.pop()
+    if (outLines.length) outLines.push('')
+    outLines.push(`default_model = "${defaultAlias}"`, '')
+    outLines.push(...headLines.slice(firstTable))
+  } else {
+    outLines.push(...headLines)
+    if (outLines.length) outLines.push('')
+    outLines.push(`default_model = "${defaultAlias}"`, '')
+  }
+  if (outLines.length && outLines[outLines.length - 1].trim() !== '') outLines.push('')
+  outLines.push(...blocks)
+  while (outLines.length && outLines[outLines.length - 1].trim() === '') outLines.pop()
+  const out = outLines.join(eol) + eol
+  if (out === text) return { file, changed: false, defaultModel: defaultAlias, models: aliases.length }
+  const saved = backup(file, 'modelhub')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, out, 'utf8')
+  return { file, changed: true, backup: saved, defaultModel: defaultAlias, models: aliases.length }
+}
+
 /**
  * claude 每次换模型都得落到它自己的 settings.json 里（运行时环境变量盖不过去），
  * 所以面板在发一轮之前调用这里，把通道 + 模型写进去，再起进程。
@@ -515,17 +606,20 @@ export function applyClaude(hub, config, providerKey, model, options = {}) {
 // ★ hermes 暂不自动同步：它的运行时对 provider 段的格式很挑（把它的 providers
 // 整段重写后，本地运行时起不来，报 `Gateway starting: deadline`）。面板仍然把
 // 四个模型列给它，但写配置这一步留给人来做。
-const SYNCERS = { pi: syncPi, openclaw: syncOpenclaw, opencode: syncOpencode, codex: syncCodex, claude: syncClaude }
+const SYNCERS = {
+  pi: syncPi, openclaw: syncOpenclaw, opencode: syncOpencode, codex: syncCodex, claude: syncClaude,
+  kimi: (hub, config, options) => writeKimiConfig(hub, config, options),
+}
 
 /** 把模型中心写进各家自己的配置（写前备份；返回每家的结果）。 */
-export function syncModelHub(config, clis = Object.keys(SYNCERS)) {
+export function syncModelHub(config, clis = Object.keys(SYNCERS), options = {}) {
   const hub = hubProviders(config)
   const report = []
   for (const cli of clis) {
     const syncer = SYNCERS[cli]
     if (!syncer) { report.push({ cli, skipped: 'unsupported' }); continue }
     try {
-      report.push({ cli, ok: true, ...syncer(hub, config) })
+      report.push({ cli, ok: true, ...syncer(hub, config, options) })
     } catch (error) {
       report.push({ cli, ok: false, error: String(error?.message ?? error) })
     }

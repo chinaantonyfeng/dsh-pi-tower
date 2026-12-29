@@ -119,6 +119,15 @@ const DEFAULTS = {
   /** Safety caps for one mcode run (`--timeout` / `--max-steps`); '' / 0 = off. */
   mcodeTimeout: '30m',
   mcodeMaxSteps: 100,
+  /**
+   * Kimi Code CLI（npm @moonshot-ai/kimi-code，命令 `kimi`）：无头模式固定
+   * `kimi -p --stdin --output-format stream-json`，一行一个 JSON 事件；入口是
+   * 包里的 dist/main.mjs，npm 装出来的是 .cmd shim。它自己的 config.toml
+   * （~/.kimi-code，KIMI_CODE_HOME 可覆盖）由用户 / Kimi 自己管理，面板只读模型
+   * 别名，不写它，也不读它的凭证字段。
+   */
+  kimiPath: '',
+  kimiCwd: '',
   /** Extra directories to search (binaries) / treat as npm prefixes (packages). */
   extraSearchDirs: [],
   /** Root of the panel's private openclaw snapshots (`<root>\<version>\node_modules\...`). */
@@ -318,6 +327,19 @@ function ptySpecRaw(cli, config, session) {
     }
     return { file: config.mcodePath, args: resumeArgs, env }
   }
+  if (cli === 'kimi') {
+    // 它自己的 TUI；`--session <id>` 回到对话那一轮所在的会话。模型网关的令牌
+    // 按 `api_key_env`（默认 LLM_ROUTER_KEY）注入：Kimi 是枢纽第七席，优先用它自己的
+    // 席位令牌（win-kimi）；还没分配席位令牌时才回落到 DSH 凭据库里的公共 router 令牌。
+    const env = { ...base }
+    const routerKey = hubSeatToken('kimi') || credentialValue(routerTokenEnv(config))
+    if (routerKey) env[routerTokenEnv(config)] = routerKey
+    const resumeArgs = resume ? ['--session', resume] : []
+    if (/\.(c|m)?js$/i.test(String(config.kimiPath ?? ''))) {
+      return { file: nodeForPty(), args: [config.kimiPath, ...resumeArgs], env }
+    }
+    return { file: config.kimiPath, args: resumeArgs, env }
+  }
   return null
 }
 
@@ -384,7 +406,7 @@ function guardrailRules(config) {
     path.join(home, '.openclaw', '.env'),
   ]
   const dirs = new Set()
-  for (const key of ['cwd', 'claudeCwd', 'codexCwd', 'hermesCwd', 'piCwd', 'openclawCwd', 'opencodeCwd', 'mcodeCwd']) {
+  for (const key of ['cwd', 'claudeCwd', 'codexCwd', 'hermesCwd', 'piCwd', 'openclawCwd', 'opencodeCwd', 'mcodeCwd', 'kimiCwd']) {
     const dir = String(config?.[key] ?? '').trim()
     if (dir && fs.existsSync(dir)) dirs.add(dir)
   }
@@ -1138,7 +1160,7 @@ function approvalMcpSetup(turnId, req) {
  * sentence that reads like a bug in the panel. Restate them as what happened,
  * and say what to do about it.
  */
-function friendlyCliFailure(text) {
+export function friendlyCliFailure(text) {
   const raw = String(text ?? '')
   if (/already has an active writer|thread-store conflict/i.test(raw)) {
     return '这个 Codex 会话正被另一个 Codex 客户端占用（多半是开着的终端页签，或外部终端里的 codex resume）。请先退出那个终端/等它这一轮结束再重试；对话记录都还在同一个会话里，不会另开新会话。'
@@ -1148,6 +1170,13 @@ function friendlyCliFailure(text) {
   }
   if (MCODE_STALE_SESSION.test(raw)) {
     return 'MiniMax Code 这条会话已经接不上了（会话不存在、工作目录换过，或它把这条会话归档了）。面板已清掉这条会话的记录，再发一次就会新开一条——面板里的历史都在。'
+  }
+  const kimiMissingModel = /Model "([^"]+)" is not configured in config\.toml/i.exec(raw)
+  if (kimiMissingModel) {
+    return `Kimi Code 找不到模型「${kimiMissingModel[1]}」：它只认自己 config.toml 里声明过的模型别名。请在面板换一个模型，或在 ~/.kimi-code/config.toml 的 [models."…"] 里先声明它。`
+  }
+  if (/Session "[^"]+" not found/i.test(raw)) {
+    return 'Kimi Code 这条会话已经接不上了（会话不存在，可能被清理或换了数据目录）。面板已清掉这条记录，再发一次就会新开一条——面板里的历史都在。'
   }
   return ''
 }
@@ -1223,13 +1252,14 @@ export function openclawTurnFailure(payload) {
 
 /**
  * ★ 2026-12-27: 一次运行收尾时，共用保护层是否应把已展示的正文判为半成品。
- * Claude/Codex/Pi/mcode 有明确的正常终结信号，不能只看退出码；另外三席
- * 以 EOF 为完成，失败由非零退出、解析错误或载荷错误标记。纯函数便于回归。
+ * Claude/Codex/Pi/mcode/Kimi 有明确的正常终结信号，不能只看退出码；另外三席
+ * 以 EOF 为完成，失败由非零退出、解析错误或载荷错误标记。Kimi 的
+ * `session.resume_hint`（或 kimiParser.succeeded）才算正常收尾。纯函数便于回归。
  */
 export function shouldQuarantineReply({ cli, code, sawResult = false, completedNormally = false, payloadFailure = '' }) {
   if (payloadFailure) return true
   if (code !== 0 && !sawResult) return true
-  return ['claude', 'codex', 'pi', 'mcode'].includes(cli) && !completedNormally
+  return ['claude', 'codex', 'pi', 'mcode', 'kimi'].includes(cli) && !completedNormally
 }
 
 /** ★ 2026-12-27: Pi message_end 的错误判定（errorMessage 或异常 stopReason）。 */
@@ -1388,6 +1418,92 @@ export function createMcodeParser(send, sendSession = () => {}) {
   }
 
   return { line, flush, get finished() { return finished }, get succeeded() { return succeeded } }
+}
+
+/**
+ * Kimi Code CLI（2.11.1 实测）`-p --stdin --output-format stream-json`：stdout
+ * 每行一个完整 JSON 对象，不是增量 delta：
+ *   {"role":"meta","type":"system.version","version":"2.11.1"}
+ *   {"role":"assistant","tool_calls":[{"type":"function","id":"call_…","function":{"name":"Read","arguments":"{\"path\":\"a\"}"}}]}
+ *   {"role":"tool","tool_call_id":"call_…","content":"…"}
+ *   {"role":"assistant","content":"最终答复"}
+ *   {"role":"meta","type":"session.resume_hint","session_id":"session_<uuid>","command":"kimi -r …"}
+ * 思考过程与工具进度只写 stderr，不混进 stdout。未知 role / type 一律忽略；
+ * `session.resume_hint` 是这次运行自己的「本轮结束」信号（成功才有）。
+ */
+export function createKimiParser(send, sendSession = () => {}) {
+  let finished = false
+  let succeeded = false
+  const emitText = (value) => {
+    const body = String(value ?? '')
+    if (body) send({ kind: 'text', text: body })
+  }
+  const emitThinking = (value) => {
+    const body = String(value ?? '')
+    if (body) send({ kind: 'thinking', text: body.slice(0, 4000) })
+  }
+  const emitTool = (call) => {
+    const fn = call?.function && typeof call.function === 'object' ? call.function : {}
+    const name = String(fn.name ?? call?.name ?? 'tool').slice(0, 80)
+    const rawArgs = fn.arguments ?? call?.arguments ?? ''
+    let input = rawArgs
+    if (typeof rawArgs === 'string') {
+      const text = rawArgs.trim()
+      if (text.startsWith('{') || text.startsWith('[')) { try { input = JSON.parse(text) } catch { input = rawArgs } }
+    }
+    let args = ''
+    if (typeof input === 'string') args = input
+    else { try { args = JSON.stringify(input ?? {}) } catch { args = '' } }
+    const pick = input && typeof input === 'object'
+      ? (input.command ?? input.file_path ?? input.path ?? input.pattern ?? input.url ?? input.description ?? input.code)
+      : ''
+    send({
+      kind: 'tool',
+      name,
+      detail: String(pick ?? (typeof input === 'string' ? input : '')).replace(/\s+/g, ' ').trim().slice(0, 200),
+      args: args.slice(0, 6000),
+    })
+  }
+  /** One stream-json line. Returns true once `session.resume_hint` has been seen. */
+  const line = (raw) => {
+    const text = String(raw ?? '').trim()
+    if (!text.startsWith('{')) return finished
+    let event
+    try { event = JSON.parse(text) } catch { return finished }
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return finished
+    const role = String(event.role ?? '')
+    if (role === 'meta') {
+      if (event.type === 'session.resume_hint') {
+        if (event.session_id) sendSession(String(event.session_id))
+        finished = true
+        succeeded = true
+        return true
+      }
+      return finished
+    }
+    if (role === 'assistant') {
+      if (typeof event.content === 'string') emitText(event.content)
+      else if (Array.isArray(event.content)) {
+        for (const block of event.content) {
+          if (!block || typeof block !== 'object') continue
+          if ((block.type === 'text' || block.type === 'output_text') && typeof block.text === 'string') emitText(block.text)
+          else if ((block.type === 'thinking' || block.type === 'reasoning') && (block.thinking || block.text || block.reasoning)) {
+            emitThinking(block.thinking ?? block.text ?? block.reasoning)
+          }
+        }
+      }
+      // 有些 OpenAI 兼容通道把推理正文放在 reasoning_content / reasoning 字段里；
+      // 它只进可折叠的「思考」，绝不当成答复正文。
+      const think = event.reasoning_content ?? event.reasoning
+      if (typeof think === 'string' && think.trim()) emitThinking(think)
+      else if (Array.isArray(think)) emitThinking(think.map((part) => (typeof part === 'string' ? part : (part?.text ?? part?.thinking ?? ''))).join('\n'))
+      if (Array.isArray(event.tool_calls)) for (const call of event.tool_calls) emitTool(call)
+      return finished
+    }
+    // role === 'tool'（工具返回值）与其它未知 role 不进对话气泡。
+    return finished
+  }
+  return { line, flush() {}, get finished() { return finished }, get succeeded() { return succeeded } }
 }
 
 /**
@@ -1839,6 +1955,7 @@ function cliModelsLocal(cli, options = {}) {
   if (cli === 'hermes') return hermesModels(options.config)
   if (cli === 'opencode') return opencodeModels(options.config)
   if (cli === 'mcode') return mcodeModels()
+  if (cli === 'kimi') return kimiModels(options.config)
   const file = path.join(home, 'config.toml')
   let text = ''
   try { text = fs.readFileSync(file, 'utf8') } catch { /* defaults */ }
@@ -2063,6 +2180,193 @@ function mcodeModels() {
   }
 }
 
+/** Kimi Code 的 config.toml（默认 ~/.kimi-code，KIMI_CODE_HOME 或 config.kimiHome 可覆盖）。 */
+function kimiConfigPath(config) {
+  const home = String(config?.kimiHome ?? '').trim() || process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code')
+  return path.join(home, 'config.toml')
+}
+
+/**
+ * Kimi Code：模型下拉来自它自己的 `config.toml`（见 kimiConfigPath）—— `default_model`
+ * 是当前默认，`[models."别名"]` 的每个表名是一个可传给 `--model` 的别名。
+ * 这里只读这两类行，不碰 providers / 凭证字段；这个文件只由 setKimiThinking()
+ * 在用户从面板选思维档位时改动 `[thinking] effort` 这一处（写前备份）。
+ */
+function kimiModels(config) {
+  const file = kimiConfigPath(config)
+  const names = []
+  let current = null
+  try {
+    let section = ''
+    for (const raw of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const line = raw.trim()
+      if (!line || line.startsWith('#')) continue
+      const head = /^\[(.+)\]$/.exec(line)
+      if (head) {
+        section = head[1].trim()
+        const m = /^models\.(.+)$/.exec(section)
+        if (m) {
+          let name = m[1].trim()
+          if ((name.startsWith('"') && name.endsWith('"')) || (name.startsWith("'") && name.endsWith("'"))) name = name.slice(1, -1)
+          if (name) names.push(name)
+        }
+        continue
+      }
+      if (!section) {
+        const m = /^default_model\s*=\s*(.+?)\s*(?:#.*)?$/.exec(line)
+        if (m) current = m[1].trim().replace(/^["']|["']$/g, '') || null
+      }
+    }
+  } catch { /* 还没配置：让 CLI 自己的默认生效 */ }
+  const options = [...new Set(names)]
+  return { cli: 'kimi', current, source: file, options: options.length ? options : (current ? [current] : []) }
+}
+
+/**
+ * Kimi Code 的思考档位（Thinking 强度）：`kimi -p` 没有逐轮旗标，只能由它自己的
+ * config.toml `[thinking] effort` 决定。取值与官方文档一致：low / medium / high /
+ * xhigh / max。面板选中档位后就写这一个键（已一致时不落盘）；选「跟随 CLI」时
+ * 把第一次改之前原来的值还原（原来没有就删掉 effort 行，原来是面板新建的空表也删掉）。
+ */
+export const KIMI_THINKING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+function kimiThinkingStatePath(stateFile) {
+  return stateFile || path.join(os.homedir(), '.dsh', 'ai-panel-kimi-thinking.json')
+}
+
+/** 在 TOML 行数组里找到某个顶层表头所在区间（[name] 到下一个表头之前）。 */
+function findTomlTable(lines, name) {
+  const header = new RegExp(`^\\s*\\[\\s*${name}\\s*\\]\\s*(?:#.*)?$`)
+  let start = -1
+  for (let i = 0; i < lines.length; i++) if (header.test(lines[i])) { start = i; break }
+  if (start < 0) return null
+  let end = lines.length
+  for (let i = start + 1; i < lines.length; i++) if (/^\s*\[/.test(lines[i])) { end = i; break }
+  return { start, end }
+}
+
+function unquoteToml(raw) {
+  const v = String(raw ?? '').trim()
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) return v.slice(1, -1)
+  return v
+}
+
+/** 读 Kimi 当前配置里的 [thinking] effort（只读；文件缺失/没写都返回 ''）。 */
+export function readKimiThinking(config) {
+  const file = kimiConfigPath(config)
+  let text = ''
+  let exists = false
+  try { text = fs.readFileSync(file, 'utf8'); exists = true } catch { /* 还没配置 */ }
+  const lines = text.split(/\r?\n/)
+  const table = findTomlTable(lines, 'thinking')
+  let effort = ''
+  if (table) {
+    for (let i = table.start + 1; i < table.end; i++) {
+      const m = /^\s*effort\s*=\s*((?:"(?:[^"\\]|\\.)*")|(?:'[^']*')|(?:[^\s#]+))/.exec(lines[i])
+      if (m) { effort = unquoteToml(m[1]); break }
+    }
+  }
+  return { file, exists, hasTable: Boolean(table), effort }
+}
+
+function applyKimiEffortText(text, value, { cleanupTable = false } = {}) {
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  const lines = text.split(/\r?\n/)
+  let table = findTomlTable(lines, 'thinking')
+  if (value !== null) {
+    if (!table) {
+      while (lines.length && lines[lines.length - 1] === '') lines.pop()
+      lines.push('', '[thinking]', `effort = "${value}"`, '')
+    } else {
+      let replaced = false
+      for (let i = table.start + 1; i < table.end; i++) {
+        if (!/^\s*effort\s*=/.test(lines[i])) continue
+        const m = /^(\s*)effort\s*=\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s#]+)(.*)$/.exec(lines[i])
+        if (!m) continue
+        const tail = m[2].trim()
+        lines[i] = `${m[1]}effort = "${value}"${tail.startsWith('#') ? `  ${tail}` : ''}`
+        replaced = true
+        break
+      }
+      if (!replaced) lines.splice(table.start + 1, 0, `effort = "${value}"`)
+    }
+  } else {
+    if (table) {
+      for (let i = table.end - 1; i > table.start; i--) {
+        if (/^\s*effort\s*=/.test(lines[i])) lines.splice(i, 1)
+      }
+    }
+    if (cleanupTable) {
+      table = findTomlTable(lines, 'thinking')
+      if (table) {
+        let hasContent = false
+        for (let i = table.start + 1; i < table.end; i++) {
+          const t = lines[i].trim()
+          if (t && !t.startsWith('#')) { hasContent = true; break }
+        }
+        if (!hasContent) {
+          lines.splice(table.start, table.end - table.start)
+          while (lines.length && lines[lines.length - 1] === '') lines.pop()
+          lines.push('')
+        }
+      }
+    }
+  }
+  let next = lines.join(eol)
+  if (text.endsWith('\n') && !next.endsWith('\n')) next += eol
+  return next
+}
+
+/**
+ * 把 Kimi 的思考档位写进它的 config.toml `[thinking] effort`（全局设置，Kimi 的
+ * 对话、终端都会跟着变）。value 为 '' 表示「跟随 CLI」：还原面板第一次改动之前的
+ * effort（原来没有就删掉这一行）。写前备份为 `config.toml.bak-ai-panel-<时间>`；
+ * 面板自己记一份状态（默认 ~/.dsh/ai-panel-kimi-thinking.json）用来知道原值是什么。
+ * options: { stateFile } 可指定状态文件位置（测试用）。
+ */
+export function setKimiThinking(config, effort, options = {}) {
+  const wanted = String(effort ?? '').trim().toLowerCase()
+  if (wanted && !KIMI_THINKING_EFFORTS.includes(wanted)) {
+    throw new Error(`Kimi 思维档位只支持 ${KIMI_THINKING_EFFORTS.join(' / ')}，或留空跟随 CLI`)
+  }
+  const before = readKimiThinking(config)
+  if (!before.exists) {
+    if (!wanted) return { ok: true, changed: false, ...before, following: true }
+    throw new Error(`找不到 Kimi 的配置文件：${before.file}`)
+  }
+  const stateFile = kimiThinkingStatePath(options.stateFile)
+  let saved = null
+  try { saved = JSON.parse(fs.readFileSync(stateFile, 'utf8')) } catch { saved = null }
+  const usable = saved && saved.file === before.file ? saved : null
+  const text = fs.readFileSync(before.file, 'utf8')
+  let next = text
+  let newState = usable
+  if (!wanted) {
+    if (!usable) return { ok: true, changed: false, ...before, following: true }
+    if (usable.originalEffort) next = applyKimiEffortText(text, usable.originalEffort)
+    else next = applyKimiEffortText(text, null, { cleanupTable: usable.originalHadTable === false })
+    newState = { ...usable, applied: '' }
+  } else {
+    if (!usable) newState = { file: before.file, originalEffort: before.effort || null, originalHadTable: before.hasTable, applied: '' }
+    next = applyKimiEffortText(text, wanted)
+    newState = { ...(newState || {}), file: before.file, applied: wanted }
+  }
+  const changed = next !== text
+  if (changed) {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    fs.copyFileSync(before.file, `${before.file}.bak-ai-panel-${stamp}`)
+    fs.writeFileSync(before.file, next, 'utf8')
+  }
+  try {
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true })
+    fs.writeFileSync(stateFile, `${JSON.stringify(newState, null, 2)}\n`, 'utf8')
+  } catch (error) {
+    throw new Error(`Kimi 配置已更新，但面板状态记录写入失败：${error.message}`)
+  }
+  const after = readKimiThinking(config)
+  return { ok: true, changed, ...after, applied: wanted, following: !wanted }
+}
+
 export function setCliModel(cli, model, options = {}) {
   // Only these two keep a single "default model" line the panel may safely
   // touch. The other five store their catalogue somewhere else (pi models.json,
@@ -2071,7 +2375,7 @@ export function setCliModel(cli, model, options = {}) {
   // unknown cli to claude — would edit a DIFFERENT CLI's file and then report
   // success.
   if (cli !== 'claude' && cli !== 'codex') {
-    throw new Error(`${cli} 的默认模型不能由面板写入（面板不改这一家的配置文件）。请按 pi-tower 技能里这一家的做法改：openclaw 用 openclaw config set，opencode 改 opencode.jsonc 的 model，pi 改 models.json，hermes 用 hermes model，mcode 改它自己配置里的 defaultModel`)
+    throw new Error(`${cli} 的默认模型不能由面板写入（面板不改这一家的配置文件）。请按 pi-tower 技能里这一家的做法改：openclaw 用 openclaw config set，opencode 改 opencode.jsonc 的 model，pi 改 models.json，hermes 用 hermes model，mcode 改它自己配置里的 defaultModel，kimi 改 ~/.kimi-code/config.toml 的 default_model`)
   }
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')
   if (cli === 'claude') {
@@ -2528,6 +2832,11 @@ export async function syncHubSeatConfigs(config, log = () => {}) {
       } else if (seat.key === 'hermes') {
         const r = syncHermesSeat(config, want.defaultModel, token)
         report.push({ seat: 'hermes', ...r })
+      } else if (seat.key === 'kimi') {
+        // Kimi 的模型别名表与默认模型都写在它自己的 config.toml（写前备份）；令牌走子进程环境注入。
+        const synced = syncModelHub(config, ['kimi'], { defaultModel: want.defaultModel })
+        const r = synced.find((x) => x.cli === 'kimi') ?? {}
+        report.push({ seat: 'kimi', ok: r.ok !== false, file: r.file, defaultModel: r.defaultModel, models: r.models, synced })
       }
     } catch (error) {
       log(`模型枢纽同步 ${seat.key} 失败：${String(error?.message ?? error)}`)
@@ -2622,7 +2931,7 @@ export function apply(ctx, rawConfig = {}) {
   const found = discovery.agents.filter((agent) => agent.source === 'discovered').map((agent) => agent.cli)
   if (found.length) log(`auto-discovered: ${found.join(', ')}`)
 
-  // 七席升级提示（只读）：定期问上游最新版，和本机已装版本比一比；从不自动升级。
+  // 八席升级提示（只读）：定期问上游最新版，和本机已装版本比一比；从不自动升级。
   // 左栏每个坐席行尾的小 ↑、面板「体检」列表里的 ↑ 都来自这里。
   const updateEntries = discovery.agents.map((item) => ({
     cli: item.cli,
@@ -2656,7 +2965,7 @@ export function apply(ctx, rawConfig = {}) {
     }
     const dispose = tools.register({
       name: 'ai_panel_setup',
-      description: 'Check or configure the PI TOWER (派塔台) panel\'s seven CLI agents (Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code). '
+      description: 'Check or configure the PI TOWER (派塔台) panel\'s eight CLI agents (Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code / Kimi Code). '
         + 'mode=check (default) reports, per agent, whether it is usable, which executable and working directory the panel will actually use, where that value came from (configured or auto-discovered), and the install command when it is missing. '
         + 'mode=apply writes paths / cwds / hubBaseUrl / hubAdminTokenFile into the panel\'s own configuration through the profile config editor. hubBaseUrl is the apihub gateway URL and hubAdminTokenFile is only the path to its admin-token file (never the token itself or any upstream API key). '
         + 'It never touches any CLI\'s own configuration files and never installs anything. '
@@ -2754,10 +3063,10 @@ export function apply(ctx, rawConfig = {}) {
       const openuiMode = body.openui === true
       // L3: every outgoing prompt carries this bot's role and its long-term memory.
       const outgoing = withPersona(cli, openuiMode ? withOpenUI(prompt) : prompt, config)
-      if (cli !== 'claude' && cli !== 'codex' && cli !== 'hermes' && cli !== 'pi' && cli !== 'openclaw' && cli !== 'opencode' && cli !== 'mcode') {
+      if (cli !== 'claude' && cli !== 'codex' && cli !== 'hermes' && cli !== 'pi' && cli !== 'openclaw' && cli !== 'opencode' && cli !== 'mcode' && cli !== 'kimi') {
         res.statusCode = 400
         res.setHeader('content-type', 'application/json')
-        res.end(JSON.stringify({ ok: false, error: 'cli must be claude, codex, hermes, pi, openclaw, opencode or mcode' }))
+        res.end(JSON.stringify({ ok: false, error: 'cli must be claude, codex, hermes, pi, openclaw, opencode, mcode or kimi' }))
         return
       }
       replyGuard = createReplyGuard(cli)
@@ -2782,7 +3091,8 @@ export function apply(ctx, rawConfig = {}) {
             : cli === 'openclaw' ? resolveOpenclawEntry(config)
               : cli === 'opencode' ? config.opencodePath
                 : cli === 'mcode' ? config.mcodePath
-                  : config.codexPath
+                  : cli === 'kimi' ? config.kimiPath
+                    : config.codexPath
       if (!fs.existsSync(exe)) {
         // A global package can lose its files (npm prune, AV quarantine); say how to fix it.
         const fix = cli === 'openclaw'
@@ -2791,7 +3101,9 @@ export function apply(ctx, rawConfig = {}) {
             ? '；重装：npm i -g --ignore-scripts @earendil-works/pi-coding-agent'
             : cli === 'mcode'
               ? `；重装：npm i -g ${AGENTS.find((item) => item.cli === 'mcode')?.npm ?? '@minimax-ai/code'}@latest`
-              : ''
+              : cli === 'kimi'
+                ? '；重装：npm i -g @moonshot-ai/kimi-code@latest，或用 ai_panel_setup 检查/写入它的路径'
+                : ''
         res.statusCode = 500
         res.setHeader('content-type', 'application/json')
         res.end(JSON.stringify({ ok: false, error: `${cli} CLI not found at ${exe}${fix}` }))
@@ -2926,7 +3238,7 @@ export function apply(ctx, rawConfig = {}) {
       if (cli === 'codex' && !model) model = codexConfigModel(codexHome(config.codexPath))
       // pi only documents the long flag: `-m` makes it exit 1 with no output
       // (verified 2026-11-28), so it must not share codex's short form.
-      const modelFlag = (cli === 'claude' || cli === 'openclaw' || cli === 'pi' || cli === 'mcode') ? '--model' : '-m'
+      const modelFlag = (cli === 'claude' || cli === 'openclaw' || cli === 'pi' || cli === 'mcode' || cli === 'kimi') ? '--model' : '-m'
       // mcode addresses a model as `<provider>/<id>`, so a bare id typed into the
       // panel's custom box means the built-in MiniMax provider. This only shapes
       // the flag of THIS run — the panel never writes mcode's own config.
@@ -3013,16 +3325,23 @@ export function apply(ctx, rawConfig = {}) {
                 // deliberately not offered: the panel never maps a permission
                 // level it has not verified.
                 ? (permission === 'full' ? ['--permission', 'full'] : [])
-                : (permission === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
+                : cli === 'kimi'
+                  // Kimi 的 -p（非交互）固定走自己的 auto 权限并按配置里的 deny
+                  // 规则拦截；官方明确它不能与 --yolo/--auto/--plan 同用，也没有
+                  // 逐次运行的权限档位开关，所以这里什么都不传（传了反而整轮被拒）。
+                  ? []
+                  : (permission === 'full' ? ['--dangerously-bypass-approvals-and-sandbox'] : [])
       // Thinking depth, per CLI — each one spells it differently:
       // claude `--effort <low…max>`, pi `--thinking <off…max>`,
       // openclaw `--thinking <off…high>`, hermes `--reasoning <none…ultra>`,
       // codex `-c model_reasoning_effort="<…>"`, opencode `--variant <…>`,
-      // mcode `--effort <low…max>`.
+      // mcode `--effort <low…max>`；Kimi 无头模式没有逐轮思考档位参数（实测 --help
+      // 无此旗标），它的档位由自己的 config.toml `[thinking] effort` 决定：面板不传
+      // thinking 旗标，而是在起进程前把 UI 选中的档位写进那个文件（见下方 kimi 块）。
       // 对话页没单独指定档位时，沿用「模型枢纽 → 席位分配」里保存的该席默认档位。
       // （只对六个枢纽席位生效；mcode 直连、不进枢纽 state。）
       let thinking = typeof body.thinking === 'string' ? body.thinking.trim().slice(0, 12) : ''
-      if ((!thinking || thinking === 'default') && cli !== 'mcode') {
+      if ((!thinking || thinking === 'default') && cli !== 'mcode' && cli !== 'kimi') {
         const seatEffort = String(readHubState().seats?.[cli]?.effort ?? '').trim().slice(0, 12)
         if (seatEffort) thinking = seatEffort
       }
@@ -3034,7 +3353,25 @@ export function apply(ctx, rawConfig = {}) {
               : cli === 'opencode' ? ['--variant', thinking]
                 : cli === 'codex' ? ['-c', `model_reasoning_effort="${thinking}"`]
                   : cli === 'mcode' && MCODE_EFFORTS.includes(thinking) ? ['--effort', thinking]
-                    : []
+                    : cli === 'kimi' ? []
+                      : []
+      // Kimi Code：`-p` 没有逐轮思考旗标，唯一生效的通道是它自己的 config.toml
+      // `[thinking] effort`。UI 选了档位就把它落进文件再起进程（已一致时不写盘）；
+      // 留空/跟随 CLI 时不动文件（UI 选「跟随 CLI」的瞬间已由 /kimi-thinking 还原）。
+      if (cli === 'kimi') {
+        if (thinking === 'default') thinking = ''
+        if (thinking) {
+          try {
+            setKimiThinking(config, thinking)
+          } catch (error) {
+            log(`kimi thinking 写入失败：${String(error?.message ?? error)}`)
+            send({ kind: 'error', text: `Kimi 的思维档位没能写进它的 config.toml：${String(error?.message ?? error)}` })
+            send({ kind: 'done', code: 0 })
+            res.end()
+            return
+          }
+        }
+      }
       const images = (Array.isArray(body.images) ? body.images.slice(0, 4) : [])
         .map(parseImageData)
       let imageDir
@@ -3129,6 +3466,10 @@ export function apply(ctx, rawConfig = {}) {
         ...mcodeFileArgs,
         '--input', '-',
       ]
+      // Kimi Code：无头单轮，prompt 走 stdin（UTF-8，绝不放 argv）；`-S` 续原生会话，
+      // `--model` 传它 config.toml 里的模型别名。权限与思考都不走命令行（见上；
+      // 思考档位已由 setKimiThinking 写进 config.toml `[thinking] effort`）。
+      const kimiArgs = ['-p', '--stdin', '--output-format', 'stream-json', ...modelArgs, ...(sessionId ? ['-S', sessionId] : [])]
       const args = cli === 'openclaw'
         ? openclawArgs
         : cli === 'hermes'
@@ -3141,7 +3482,9 @@ export function apply(ctx, rawConfig = {}) {
           ? ['run', '--format', 'json', '--thinking', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--session', sessionId] : [])]
           : cli === 'mcode'
             ? mcodeArgs
-            : cli === 'claude'
+            : cli === 'kimi'
+              ? kimiArgs
+              : cli === 'claude'
           ? ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...(sessionId ? ['--resume', sessionId] : [])]
           : codexSession
             ? ['--no-daemon', 'exec', 'resume', '--skip-git-repo-check', '--json', ...modelArgs, ...thinkingArgs, ...permissionArgs, ...imageArgs, '--trust', codexSession, '-']
@@ -3210,6 +3553,13 @@ export function apply(ctx, rawConfig = {}) {
         const seatTok = hubSeatToken(cli)
         if (seatTok) env[routerTokenEnv(config)] = seatTok
       }
+      // Kimi Code：它自己的 config.toml 用 `api_key_env = "LLM_ROUTER_KEY"` 指到环境变量；
+      // 面板只在启动子进程时把这个值放进环境（不落盘、不回显）。Kimi 是枢纽第七席，
+      // 优先注入它自己的席位令牌；还没分配席位令牌时回落到 DSH 凭据库里的公共 router 令牌。
+      if (cli === 'kimi') {
+        const routerKey = hubSeatToken('kimi') || credentialValue(routerTokenEnv(config))
+        if (routerKey) env[routerTokenEnv(config)] = routerKey
+      }
       // claude 只能有一个通道在生效，而且它的 settings.json 会盖过环境变量，
       // 所以这里**把选中的通道 + 模型写进它自己的配置**再起进程 —— 换模型等于
       // 让它自己的配置跟着变（写前备份，其它键原样保留）。
@@ -3265,30 +3615,37 @@ export function apply(ctx, rawConfig = {}) {
         ? (shimIsScript ? shimTarget : (directScript ? exe : ''))
         : ''
       const mcodeRunnable = Boolean(mcodeEntry)
-      const spawnExe = mcodeRunnable ? nodeForPty() : nodeRunnable ? process.execPath : (shimTarget || exe)
+      // Kimi 的入口也是纯 .mjs，且要求 Node >= 24.15：与 mcode 一样用真实的 node.exe
+      // （不是 Electron-as-node）启动 shim 解析出来的脚本 / 直接配置的 main.mjs。
+      const kimiDirectScript = cli === 'kimi' && /\.(c|m)?js$/i.test(exe) && fs.existsSync(exe)
+      const kimiEntry = cli === 'kimi' ? (shimIsScript ? shimTarget : (kimiDirectScript ? exe : '')) : ''
+      const kimiRunnable = Boolean(kimiEntry)
+      const spawnExe = mcodeRunnable || kimiRunnable ? nodeForPty() : nodeRunnable ? process.execPath : (shimTarget || exe)
       const spawnArgs = piRunnable ? [piEntry, ...args]
         // `exe` is the *resolved* entry (it may have fallen back to the npm
         // global dir when the dedicated prefix was emptied again); spawning the
         // configured path here instead was a module-not-found waiting to happen.
         : openclawRunnable ? [exe, ...args]
           : mcodeRunnable ? [mcodeEntry, ...args]
-            : shimIsScript ? [shimTarget, ...args]
-              : args
+            : kimiRunnable ? [kimiEntry, ...args]
+              : shimIsScript ? [shimTarget, ...args]
+                : args
       // ELECTRON_RUN_AS_NODE only means something to the Electron binary itself;
       // a real node.exe gets the environment untouched.
-      const spawnEnv = nodeRunnable && !mcodeRunnable ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
+      const spawnEnv = nodeRunnable && !mcodeRunnable && !kimiRunnable ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
       // Pi must not see a global MiniMax key: it would win over the CN provider.
       if (cli === 'pi' && spawnEnv.MINIMAX_API_KEY) delete spawnEnv.MINIMAX_API_KEY
       const codexStdin = args.includes('-') && args[args.length - 1] === '-'
       const opencodeStdin = cli === 'opencode'
       const mcodeStdin = cli === 'mcode'
+      const kimiStdin = cli === 'kimi'
       if (mcodeFreshNote) send({ kind: 'notice', text: mcodeFreshNote })
       // ★ 这条提示以前只赋值从未发送（2026-12-16 发现的存量 bug）：换通道自动新开
       //   会话时用户看不到原因，只觉得「怎么突然失忆了」。现在照 mcode 的样子发出去。
       if (codexFreshNote) send({ kind: 'notice', text: codexFreshNote })
       const child = spawn(spawnExe, spawnArgs, {
         cwd, env: spawnEnv, windowsHide: true,
-        stdio: [claudeInput || codexStdin || opencodeStdin || mcodeStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        stdio: [claudeInput || codexStdin || opencodeStdin || mcodeStdin || kimiStdin || cli === 'pi' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       })
       child.panelStartedAt = Date.now()
       child.panelRunToken = botRunToken
@@ -3356,6 +3713,14 @@ export function apply(ctx, rawConfig = {}) {
         // Only when the panel had to drop a stale session id does it replay, so
         // the thread keeps its context inside the fresh session.
         const text = mcodeSession ? outgoing : withHistory(outgoing, body.history, config.maxHistoryChars)
+        try {
+          child.stdin.write(text, 'utf8')
+          child.stdin.end()
+        } catch { /* the CLI may have exited already */ }
+      } else if (kimiStdin) {
+        // Kimi resumes natively by session id; only a brand-new session needs the
+        // panel transcript replayed. UTF-8 through stdin, never argv.
+        const text = sessionId ? outgoing : withHistory(outgoing, body.history, config.maxHistoryChars)
         try {
           child.stdin.write(text, 'utf8')
           child.stdin.end()
@@ -3445,9 +3810,20 @@ export function apply(ctx, rawConfig = {}) {
       // ignored), so it lives in its own parser instead of the shared branch
       // chain below — see createMcodeParser.
       const mcodeParser = cli === 'mcode' ? createMcodeParser(send, sendSession) : null
+      const kimiParser = cli === 'kimi' ? createKimiParser(send, sendSession) : null
 
       /** Turn one JSON line into panel events. */
       const handleLine = (line) => {
+        if (kimiParser) {
+          // `session.resume_hint` 是 Kimi 自己的「本轮结束」信号：收到即视为成功收尾并
+          // 释放席位（进程若还赖着，completeTurn 的宽限期后回收）；其它行只产出事件。
+          if (kimiParser.line(line)) {
+            sawResult = true
+            if (kimiParser.succeeded) completedNormally = true
+            completeTurn(0)
+          }
+          return
+        }
         if (mcodeParser) {
           // `exec.completed` is the run's own verdict: from then on the panel
           // treats the turn as "the CLI reported a result" (the exit code is
@@ -3782,6 +4158,7 @@ export function apply(ctx, rawConfig = {}) {
         // A message that only ever streamed deltas (the run was cut off before
         // its `item.completed`) still has to reach the bubble.
         mcodeParser?.flush()
+        kimiParser?.flush()
         if (cli === 'openclaw' && rawOut.trim()) {
           try {
             const payload = JSON.parse(rawOut)
@@ -3833,6 +4210,10 @@ export function apply(ctx, rawConfig = {}) {
           // An empty id tells the client to forget this thread's session id.
           send({ kind: 'session', id: '' })
         }
+        if (cli === 'kimi' && sessionId && /Session "[^"]+" not found/i.test(failureText)) {
+          // 空 id 让客户端忘掉这条线程的会话 id；下一轮不带 -S，自动新开一条。
+          send({ kind: 'session', id: '' })
+        }
         const noisy = failureText
           .split(/\r?\n/)
           .filter((line) => line.trim() && !/unrecognized_model|preferred_auth_method/.test(line))
@@ -3861,6 +4242,7 @@ export function apply(ctx, rawConfig = {}) {
         // already gone out. That is why the final check happens here, once,
         // before `done`: the client receives output-guard and replaces what it
         // showed with a clear "not a final answer" card.
+        if (cli === 'kimi' && code !== 0) completedNormally = false
         const guardResult = replyGuard?.finish({
           failed: shouldQuarantineReply({ cli, code, sawResult, completedNormally, payloadFailure }),
         })
@@ -4630,6 +5012,7 @@ const TERM_GEOM = { value: null, recent: [] }
       try {
         if (cli === 'claude') sessions = listClaudeSessions(cwd)
         else if (cli === 'mcode') note = 'mcode 的会话由它自己管理（面板不读它的数据目录），面板用自己记录的历史续聊'
+        else if (cli === 'kimi') note = 'Kimi Code 的会话由它自己管理（面板不读它的数据目录），面板用自己记录的历史续聊'
         else note = 'codex 不在磁盘上保存可列出的历史，面板用自己记录的历史续聊'
       } catch (error) {
         note = `read history failed: ${error.message}`
@@ -4649,7 +5032,7 @@ const TERM_GEOM = { value: null, recent: [] }
     handler: (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = String(url.searchParams.get('cli') ?? '')
-      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' ? raw : 'claude'
+      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' || raw === 'kimi' ? raw : 'claude'
       const file = path.join(path.dirname(fileURLToPath(import.meta.url)), 'icons', `${cli}.png`)
       let bytes
       try { bytes = fs.readFileSync(file) } catch {
@@ -4659,7 +5042,8 @@ const TERM_GEOM = { value: null, recent: [] }
       }
       res.statusCode = 200
       res.setHeader('content-type', 'image/png')
-      res.setHeader('cache-control', 'public, max-age=86400')
+      // 图标很小、本地读盘可忽略：不让浏览器长期缓存，换图后刷新即见新图（前端 URL 另带 v= 版本号）。
+      res.setHeader('cache-control', 'no-cache')
       res.end(bytes)
     },
   }), 'ai-panel: agent icon route')
@@ -4672,7 +5056,7 @@ const TERM_GEOM = { value: null, recent: [] }
     handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const raw = url.searchParams.get('cli')
-      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' ? raw : 'claude'
+      const cli = raw === 'codex' || raw === 'hermes' || raw === 'pi' || raw === 'openclaw' || raw === 'opencode' || raw === 'mcode' || raw === 'kimi' ? raw : 'claude'
       const cwd = resolveCwd(config, cli, url.searchParams.get('cwd'))
       res.statusCode = 200
       res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -4709,7 +5093,7 @@ const TERM_GEOM = { value: null, recent: [] }
         const body = await readBody(req)
         // Never coerce: an unknown cli used to fall back to 'claude', which wrote
         // Claude's settings.json for whoever asked.
-        const cli = ['claude', 'codex', 'hermes', 'pi', 'openclaw', 'opencode', 'mcode'].includes(body.cli) ? body.cli : null
+        const cli = ['claude', 'codex', 'hermes', 'pi', 'openclaw', 'opencode', 'mcode', 'kimi'].includes(body.cli) ? body.cli : null
         if (!cli) {
           res.statusCode = 400
           res.end(JSON.stringify({ ok: false, error: `unknown cli: ${String(body.cli ?? '')}` }))
@@ -4736,6 +5120,39 @@ const TERM_GEOM = { value: null, recent: [] }
       }
     },
   }), 'ai-panel: set model route')
+
+  // GET  /dsh-ai-panel/kimi-thinking -> Kimi config.toml 里当前的 [thinking] effort
+  // POST /dsh-ai-panel/kimi-thinking {effort} -> 写进它（'' = 跟随 CLI，还原面板改之前的值）
+  // 只动 Kimi 的 config.toml `[thinking] effort` 这一个键（写前备份）；这是用户明确
+  // 要求的例外（UI 必须能调 Kimi 的思维档位，不能指望用户自己改 TOML）。
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-ai-panel/kimi-thinking',
+    auth: 'required',
+    handler: async (req, res) => {
+      res.setHeader('content-type', 'application/json; charset=utf-8')
+      if (req.method === 'GET') {
+        res.statusCode = 200
+        res.end(JSON.stringify({ ok: true, ...readKimiThinking(config), options: KIMI_THINKING_EFFORTS }))
+        return
+      }
+      if (req.method !== 'POST') {
+        res.statusCode = 405
+        res.end(JSON.stringify({ ok: false, error: 'GET or POST only' }))
+        return
+      }
+      try {
+        const body = await readBody(req, 16 * 1024)
+        const effort = typeof body.effort === 'string' ? body.effort.trim().toLowerCase() : ''
+        const result = setKimiThinking(config, effort)
+        res.statusCode = 200
+        res.end(JSON.stringify({ ...result, options: KIMI_THINKING_EFFORTS }))
+      } catch (error) {
+        res.statusCode = 400
+        res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error) }))
+      }
+    },
+  }), 'ai-panel: kimi thinking route')
 
   /**
    * GET /dsh-ai-panel/terminal-probe

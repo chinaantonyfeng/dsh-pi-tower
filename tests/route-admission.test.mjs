@@ -26,12 +26,13 @@ test('every panel route explicitly states its admission policy', () => {
     path: m[1].trim().replace(/^['"]|['"]$/g, ''),
     policy: (m[2].match(/auth:\s*'([^']+)'/) || [])[1] ?? null,
   }))
-  assert.equal(rows.length, 26)
-  assert.equal(new Set(rows.map((r) => r.path)).size, 26)
+  assert.equal(rows.length, 27)
+  assert.equal(new Set(rows.map((r) => r.path)).size, 27)
 
   const anonymous = rows.filter((r) => r.policy === 'anonymous').map((r) => r.path)
   assert.deepEqual(anonymous, ['/dsh-ai-panel/mcp'])
-  assert.equal(rows.filter((r) => r.policy === 'required').length, 25)
+  assert.equal(rows.filter((r) => r.policy === 'required').length, 26)
+  assert.ok(rows.some((r) => r.path === '/dsh-ai-panel/kimi-thinking' && r.policy === 'required'), 'Kimi 思维档位路由必须登录后可用')
   assert.ok(rows.every((r) => r.policy === 'required' || r.policy === 'anonymous'))
 })
 

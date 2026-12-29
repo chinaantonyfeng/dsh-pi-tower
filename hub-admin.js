@@ -4,8 +4,9 @@
  * 设计契约（见记忆库 #70/#72）：
  *   - 派塔台设置 = 期望态（唯一编辑入口）；apihub SQLite = 运行态；CLI 配置 = 派生态。
  *   - 上游 key 只经管理 API 写入 apihub（加密存库），派塔台不落明文、不回显。
- *   - 六席（claude/codex/hermes/pi/openclaw/opencode）各用独立 apihub agent+token；
+ *   - 七席（claude/codex/hermes/pi/openclaw/opencode/kimi）各用独立 apihub agent+token；
  *     mcode 直连 MiniMax 官方，不进枢纽、不发令牌、不进分配矩阵。
+ *     Kimi Code 用 OpenAI Chat 协议经 apihub 访问，模型别名写作 `apihub/<模型名>`。
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -19,6 +20,7 @@ export const HUB_SEATS = [
   { key: 'pi', label: 'Pi', protocol: 'Anthropic Messages', prefix: 'router/' },
   { key: 'openclaw', label: 'OpenClaw', protocol: 'OpenAI Chat', prefix: 'router/' },
   { key: 'opencode', label: 'OpenCode', protocol: 'OpenAI Chat', prefix: 'router/' },
+  { key: 'kimi', label: 'Kimi Code', protocol: 'OpenAI Chat', prefix: 'apihub/' },
 ]
 export const HUB_SEAT_KEYS = HUB_SEATS.map((s) => s.key)
 export const MCODE_DIRECT = {
@@ -109,6 +111,7 @@ const SEAT_EFFORT_LEVELS = {
   pi: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   openclaw: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   opencode: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+  kimi: ['low', 'medium', 'high', 'xhigh', 'max'],
 }
 
 /**
@@ -386,7 +389,7 @@ export async function deleteModel(config, id) {
 /** 保存某席位期望的可用模型/默认模型（只写派塔台 state；点「应用并同步」才推 apihub 与 CLI）。 */
 export function saveSeatAssignment(body) {
   const seat = String(body?.seat ?? '').trim()
-  if (!HUB_SEAT_KEYS.includes(seat)) throw new Error('只能给六个枢纽席位分配模型（mcode 直连，不参与）')
+  if (!HUB_SEAT_KEYS.includes(seat)) throw new Error('只能给七个枢纽席位分配模型（mcode 直连，不参与）')
   const allowed = [...new Set((Array.isArray(body.allowed) ? body.allowed : []).map((x) => String(x).trim()).filter(Boolean))]
   const defaultModel = String(body.defaultModel ?? '').trim()
   if (!allowed.length) throw new Error('至少允许一个模型')

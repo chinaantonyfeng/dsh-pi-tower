@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-/** 七个 agent：可执行文件名、配置键、安装命令。 */
+/** 八个 agent：可执行文件名、配置键、安装命令。 */
 export const AGENTS = [
   { cli: 'claude', label: 'Claude Code', bin: 'claude', pathKey: 'claudePath', cwdKey: 'claudeCwd', install: 'npm i -g @anthropic-ai/claude-code' },
   { cli: 'codex', label: 'Codex', bin: 'codex', pathKey: 'codexPath', cwdKey: 'codexCwd', install: 'npm i -g @openai/codex' },
@@ -34,6 +34,18 @@ export const AGENTS = [
     npm: '@minimax-ai/code',
     node: '>=22.19 <23 || >=24 <27',
     install: 'npm i -g @minimax-ai/code@latest --registry=https://registry.npmjs.org/ --ignore-scripts=false --include=optional --allow-scripts=@minimax-ai/code,better-sqlite3',
+  },
+  // Kimi Code CLI（npm @moonshot-ai/kimi-code）：入口是包里的 dist/main.mjs，
+  // 装完是 npm 的 `kimi.cmd` shim，面板按同一套 resolveShim() 解析出入口再用 node 起。
+  // 它要求 Node >= 24.15（旧版 Node 起不来）；无头模式固定 `-p --stdin --output-format stream-json`。
+  {
+    cli: 'kimi',
+    label: 'Kimi Code',
+    bin: 'kimi',
+    pathKey: 'kimiPath',
+    cwdKey: 'kimiCwd',
+    npm: '@moonshot-ai/kimi-code',
+    install: 'npm i -g @moonshot-ai/kimi-code@latest',
   },
 ]
 
@@ -98,6 +110,7 @@ function packageEntries(cli, extraPrefixes = []) {
   for (const prefix of prefixes) {
     if (cli === 'openclaw') out.push(path.join(prefix, 'node_modules', 'openclaw', 'openclaw.mjs'))
     if (cli === 'opencode') out.push(path.join(prefix, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe'))
+    if (cli === 'kimi') out.push(path.join(prefix, 'node_modules', '@moonshot-ai', 'kimi-code', 'dist', 'main.mjs'))
   }
   return out.filter(exists)
 }
@@ -145,7 +158,7 @@ export function probe(config, options = {}) {
     const configured = String(raw[agent.pathKey] ?? '')
     const fallback = String(config[agent.pathKey] ?? '')
     const candidates = [
-      ...(agent.cli === 'openclaw' || agent.cli === 'opencode' ? packageEntries(agent.cli, extra) : []),
+      ...(agent.cli === 'openclaw' || agent.cli === 'opencode' || agent.cli === 'kimi' ? packageEntries(agent.cli, extra) : []),
       ...(agent.cli === 'openclaw' ? [] : findBinary(agent.bin, dirs)),
     ]
     // 用户自己写的 > 内置默认（这台机器上就是原来那套，行为不变）> 自动发现。
