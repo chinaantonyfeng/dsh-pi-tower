@@ -30,7 +30,7 @@ test('席位面板 CSS 只用品牌色 token，不再有青色、渐变、发光
   assert.doesNotMatch(css, /gradient\(/i, '席位面板 CSS 不再使用渐变')
   assert.doesNotMatch(css, /drop-shadow/i, '不再有发光滤镜')
   assert.doesNotMatch(css, /ap-pulse/, '不再有脉冲/呼吸动画')
-  assert.match(rule(css, '.ap-side-ring'), /background:var\(--ap-ok,#7ee0c6\)/, '侧栏忙碌点是静态薄荷绿点')
+  assert.match(rule(css, '.ap-side-ring'), /background:var\(--ap-ok,var\(--dsw-alias-state-success-primary,#7ee0c6\)\)/, '侧栏忙碌点是静态薄荷绿点（回退到宿主成功色）')
   assert.doesNotMatch(rule(css, '.ap-side-ring'), /box-shadow|animation|#22d3ee/)
   assert.match(rule(css, '.ap-hud-chip'), /border:1px solid var\(--dsw-border/, 'HUD 胶囊中性细边')
   assert.doesNotMatch(rule(css, '.ap-hud-chip'), /rgba\(56,189,248|0 0 0 1px/)
@@ -89,7 +89,7 @@ test('符号字形换成内联线条图标，品牌 logo/徽标顺序不变', ()
   assert.doesNotMatch(afterIcons, /[▤✎⌕☑⇗⧉○▾✕]/, '代码里不再出现旧的工具/折叠/审批符号（导出文本里的 ▸、飞书提示里的 ✓ 属文案，保留）')
   assert.ok((afterIcons.match(/h\(QuietIcon, \{/g) || []).length >= 10, '各处控件改用 QuietIcon')
   assert.match(client, /'ap-send-square' \}\) : h\(QuietIcon, \{ name: 'arrowUp', size: 16 \}\)/, '发送钮是线条箭头，停止仍是方块')
-  assert.match(client, /h\('span', \{ className: 'ap-brandmark', title: '派塔台 · 一个界面接入 8 个 CLI agent' \},\s*h\(PiTowerMark\),\s*h\('span', \{ className: 'ap-brand' \}, '派塔台'\)\),\s*h\('span', \{ className: 'ap-ver'/, 'logo → 派塔台 → v92 保持相邻')
+  assert.match(client, /h\('span', \{ className: 'ap-brandmark', title: '派塔台 · 一个界面接入 8 个 CLI agent' \},\s*h\(PiTowerMark\),\s*h\('span', \{ className: 'ap-brand' \}, '派塔台'\)\),\s*h\('span', \{ className: 'ap-ver'/, 'logo → 派塔台 → v93 保持相邻')
 })
 
 test('金额与 token 数字统一格式；每轮成本不再重复贴一行', () => {
@@ -132,5 +132,5 @@ test('小毛病清理：圆角统一、hover 兜底提亮、权限文案去括�
 test('package 脚本包含本次视觉回归', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.test, /tests\/unslop-polish\.test\.mjs/)
-  assert.equal(pkg.version, '1.90.0')
+  assert.equal(pkg.version, '1.90.1')
 })

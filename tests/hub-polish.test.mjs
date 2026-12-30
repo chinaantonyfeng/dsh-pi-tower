@@ -29,14 +29,15 @@ test('模型枢纽 CSS 存在且只认品牌 token 与安静色板，旧的蓝�
   assert.match(hubCss, /\.ap-hub\{[^}]*font-family:var\(--ap-font\)/, '枢纽页用与席位页一致的中文字体栈')
   assert.match(hubCss, /\.ap-hub\{[^}]*background:transparent/, '页面底色不再自带蓝紫径向光')
   assert.match(client, /\.ap-art-lb,\.ap-hub\{--ap-accent:#d99a6c;/, '品牌暖橙/薄荷绿/字体 token 必须也落在 .ap-hub 上')
-  assert.match(hubCss, /--hb-line:var\(--dsw-border,rgba\(148,163,184,\.2\)\)/)
+  assert.match(hubCss, /--hb-line:var\(--dsw-alias-border-l3,rgba\(var\(--hb-slate-rgb,148,163,184\),\.2\)\)/)
   assert.match(hubCss, /\.ap-hub \.btn\.pri\{[^}]*background:var\(--ap-accent\)/)
   assert.ok(hubCss.includes('var(--ap-ok)'), '正常态应引用品牌薄荷绿 token')
   assert.doesNotMatch(hubCss, /--hb-(blue|cyan|green|amber|rose|violet)\s*:/, '旧的调色盘硬编码变量已删除')
+  const hubCssDecorative = hubCss.replace(/var\(--ap-[a-z-]+,[^)]*\)/g, '')
   assert.doesNotMatch(
-    hubCss,
+    hubCssDecorative,
     /#38bdf8|#22d3ee|#67e8f9|#7dd3fc|#60a5fa|#93c5fd|#3b82f6|#2563eb|#4f46e5|#6366f1|#a78bfa|#c4b5fd|rgba\((?:56,189,248|34,211,238|103,232,249|125,211,252|96,165,250|59,130,246|37,99,235|79,70,229|139,92,246|167,139,250|8,145,178|6,182,212|16,185,129)/,
-    '青色/蓝色/紫色的装饰性字面量必须清干净（数据色走 --hb-rgb 变量）',
+    '青色/蓝色/紫色的装饰性字面量必须清干净（数据色走 --hb-rgb 变量，语义色走 --ap-* 主题变量及其兜底）',
   )
 })
 
@@ -67,7 +68,7 @@ test('字号、字重、圆角收敛到与席位页一致的标准档位', () =>
 test('暖橙只做主动作与选中/焦点，薄荷绿只做在线、就绪与正常态', () => {
   const pri = rule(hubCss, '.ap-hub .btn.pri')
   assert.match(pri, /background:var\(--ap-accent\)/)
-  assert.match(pri, /color:#1b130c/)
+  assert.match(pri, /color:var\(--ap-on-accent,#1b130c\)/)
   assert.match(pri, /font-weight:700/)
   const tabOn = rule(hubCss, '.hb-tab.is-on')
   assert.match(tabOn, /background:var\(--ap-accent-soft\)/)
@@ -130,12 +131,12 @@ test('HubPanel 逻辑、五个分区与接口调用原样保留；token 数改�
   assert.doesNotMatch(renderSlice, /fontSize: 10\.5|fontSize: 10,/, '渲染里不再有 10.5px/10px 的小字')
   const hexes = [...new Set(renderSlice.match(/#[0-9a-fA-F]{6}\b/g) || [])]
   assert.deepEqual(hexes, ['#fda4af'], '内联色只剩错误信息的警示红；其余走 token')
-  assert.ok(editorStart > 0 && client.slice(editorStart, panelStart).includes("msg.ok ? 'var(--ap-ok)' : '#fda4af'"), '保存结果提示的成功色走薄荷绿 token')
+  assert.ok(editorStart > 0 && client.slice(editorStart, panelStart).includes("msg.ok ? 'var(--ap-ok)' : 'var(--ap-bad-soft,#fda4af)'"), '保存结果提示的成功色走薄荷绿 token')
 })
 
-test('package 脚本包含模型枢纽回归，版本为 1.90.0（徽标 v92）', () => {
+test('package 脚本包含模型枢纽回归，版本为 1.90.1（徽标 v93）', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.test, /tests\/hub-polish\.test\.mjs/)
-  assert.equal(pkg.version, '1.90.0')
-  assert.ok(client.includes("'v92'"), '徽标为 v92')
+  assert.equal(pkg.version, '1.90.1')
+  assert.ok(client.includes("'v93'"), '徽标为 v93')
 })

@@ -164,7 +164,7 @@ test('滑杆交互：拖动只预览、松手才写入；键盘、Esc、点外�
 
 test('package metadata 保持版本号并把本回归加入测试脚本', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.90.0')
+  assert.equal(pkg.version, '1.90.1')
   assert.match(pkg.scripts.test, /tests\/think-bar\.test\.mjs/)
-  assert.match(client, /className: 'ap-ver'[^\n]*'v92'/)
+  assert.match(client, /className: 'ap-ver'[^\n]*'v93'/)
 })
