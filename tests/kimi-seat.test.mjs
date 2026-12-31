@@ -235,7 +235,7 @@ test('friendlyCliFailure：Kimi 缺模型与会话不存在的报错翻成人话
 })
 
 test('client.js 契约：Kimi 面板/图标/标签/示例/存储/模型与权限选项/文案全部接入，不回落到 Codex 或 Claude', () => {
-  assert.equal(pkg.version, '1.90.1')
+  assert.equal(pkg.version, '1.90.2')
   assert.ok(pkg.description.includes('8 个 CLI agent'))
   assert.ok(pkg.description.includes('Kimi Code'))
   assert.match(pkg.scripts.test, /tests\/kimi-seat\.test\.mjs/)

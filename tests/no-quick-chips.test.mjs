@@ -38,6 +38,6 @@ test('文档同步删除起手式说明，测试脚本包含本回归', () => {
   assert.doesNotMatch(detail, /起手式|解释这段代码 \/ 帮我修报错/)
   assert.match(detail, /^3\. \*\*「＋」是一个菜单/m)
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
-  assert.equal(pkg.version, '1.90.1')
+  assert.equal(pkg.version, '1.90.2')
   assert.match(pkg.scripts.test, /tests\/no-quick-chips\.test\.mjs/)
 })

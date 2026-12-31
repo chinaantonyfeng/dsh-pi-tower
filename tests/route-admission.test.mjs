@@ -62,9 +62,9 @@ test('the only anonymous route is the loopback, capability-scoped Claude MCP cal
 
 test('DSH prerelease compatibility is declared at the Host contract', () => {
   // node-semver only admits a prerelease when a comparator on the same major.
-  // minor.patch tuple carries one; the running DSH is 0.4.0-rc.1.
-  assert.equal(pkg.engines?.dsh, '>=0.4.0-rc.1')
-  assert.equal(lock.packages?.['']?.engines?.dsh, '>=0.4.0-rc.1')
+  // minor.patch tuple carries one; the running DSH is 0.4.0-rc.2.
+  assert.equal(pkg.engines?.dsh, '>=0.4.0-rc.2')
+  assert.equal(lock.packages?.['']?.engines?.dsh, '>=0.4.0-rc.2')
 })
 
 test('internal Feishu turns still call the chat handler directly, not through HTTP', () => {

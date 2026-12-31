@@ -134,9 +134,9 @@ test('HubPanel 逻辑、五个分区与接口调用原样保留；token 数改�
   assert.ok(editorStart > 0 && client.slice(editorStart, panelStart).includes("msg.ok ? 'var(--ap-ok)' : 'var(--ap-bad-soft,#fda4af)'"), '保存结果提示的成功色走薄荷绿 token')
 })
 
-test('package 脚本包含模型枢纽回归，版本为 1.90.1（徽标 v93）', () => {
+test('package 脚本包含模型枢纽回归，版本为 1.90.2（徽标 v93）', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.test, /tests\/hub-polish\.test\.mjs/)
-  assert.equal(pkg.version, '1.90.1')
+  assert.equal(pkg.version, '1.90.2')
   assert.ok(client.includes("'v93'"), '徽标为 v93')
 })

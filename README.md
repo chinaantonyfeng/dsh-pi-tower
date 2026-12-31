@@ -3,7 +3,7 @@
 在一个界面里调用八个 AI 编程命令行助手：**Claude Code / Codex / Hermes / Pi / OpenClaw / OpenCode / MiniMax Code / Kimi Code**。
 
 > 本项目是 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）的**第三方插件**，
-> 不是 DeepSeek 官方出品，也未获其背书。当前版本 1.90.1 要求 DSH **≥ 0.4.0-rc.1**（已在 0.4.0-rc.1 上使用并验证）；
+> 不是 DeepSeek 官方出品，也未获其背书。当前版本 1.90.2 要求 DSH **≥ 0.4.0-rc.2**（已在 0.4.0-rc.2 上使用并验证）；
 > DSH 官方声明目前处于 developer preview，会有兼容性破坏性变更。
 
 ![派塔台：八个 CLI 编程助手，一屏调度（商店界面示意）](assets/screens/shot-01-seats.png)
@@ -41,7 +41,7 @@
 
 ## 安装
 
-1. 先装好 DeepSeek Harness ≥ **0.4.0-rc.1**，并确认能正常对话。
+1. 先装好 DeepSeek Harness ≥ **0.4.0-rc.2**，并确认能正常对话。
 2. 装上派塔台，任选一种：
    - **在 DSH Market 里装（推荐）**：打开 DSH 左侧「插件」→「插件市场」，搜索 `dsh-pi-tower` 或 `chinaantonyfeng/dsh-pi-tower`，按提示安装。
    - **对 DSH 说一句话就行，不用先下载**：「用 `plugin_manager` 的 `install_bundle` 安装
@@ -66,7 +66,7 @@
 
 ## 依赖
 
-- DeepSeek Harness（当前在 0.4.0-rc.1 上使用并验证）
+- DeepSeek Harness（当前在 0.4.0-rc.2 上使用并验证）
 - Node.js（`node-pty` 是原生模块；若终端页签提示未安装，在插件目录执行 `npm i`）
 - npm 依赖（`npm i` 自动安装）：`node-pty`、`@xterm/xterm`、`@xterm/addon-fit`，以及飞书接入用的 `@larksuiteoapi/node-sdk`、`qrcode`
 - 八家 CLI 各自安装（命令表在 `skills/pi-tower/SKILL.md`）
@@ -166,9 +166,9 @@
 | `icons/` | 八家 CLI 的标识图标（第三方，详见第三方声明） |
 | `brand/` | 派塔台定稿品牌图（1024 / 512 / 180 / 80 / 40 PNG 与说明）；插件图标导出为 180px 版本 |
 | `static/` | 捆绑的前端资源：xterm，以及 OpenUI 试验功能的浏览器渲染包（第三方，详见第三方声明） |
-| `skills/pi-tower/SKILL.md` | 主技能（v1.90.1）：装机、自检、直连配置与新版能力入口（给 DSH agent 读） |
-| `skills/pi-tower-model-hub/SKILL.md` | 模型枢纽专项技能（v1.90.1）：apihub 安装接线、渠道 / 模型池 / 七席同步、用量口径与排障 |
-| `skills/pi-tower-feishu/SKILL.md` | 内置飞书专项技能（v1.90.1）：扫码 / 手动凭据、白名单、同会话、富文本、Claude 审批卡与排障 |
+| `skills/pi-tower/SKILL.md` | 主技能（v1.90.2）：装机、自检、直连配置与新版能力入口（给 DSH agent 读） |
+| `skills/pi-tower-model-hub/SKILL.md` | 模型枢纽专项技能（v1.90.2）：apihub 安装接线、渠道 / 模型池 / 七席同步、用量口径与排障 |
+| `skills/pi-tower-feishu/SKILL.md` | 内置飞书专项技能（v1.90.2）：扫码 / 手动凭据、白名单、同会话、富文本、Claude 审批卡与排障 |
 | `docs/DETAIL.md` | 详细说明 |
 
 ## 许可与政策

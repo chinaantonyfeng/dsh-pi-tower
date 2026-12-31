@@ -1,6 +1,6 @@
 {
   "name": "dsh-pi-tower",
-  "version": "1.90.1",
+  "version": "1.90.2",
   "license": "MIT",
   "homepage": "https://github.com/chinaantonyfeng/dsh-pi-tower#readme",
   "repository": {
@@ -16,7 +16,7 @@
     "test": "node --test tests/route-admission.test.mjs tests/reply-guard.test.mjs tests/user-bubble-style.test.mjs tests/panel-brand-logo.test.mjs tests/concurrency-safety.test.mjs tests/update-cadence.test.mjs tests/think-bar.test.mjs tests/no-quick-chips.test.mjs tests/kimi-seat.test.mjs tests/kimi-thinking.test.mjs tests/unslop-polish.test.mjs tests/hub-polish.test.mjs tests/kimi-hub.test.mjs"
   },
   "engines": {
-    "dsh": ">=0.4.0-rc.1"
+    "dsh": ">=0.4.0-rc.2"
   },
   "exports": {
     ".": "./index.js",

@@ -132,5 +132,5 @@ test('小毛病清理：圆角统一、hover 兜底提亮、权限文案去括�
 test('package 脚本包含本次视觉回归', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.test, /tests\/unslop-polish\.test\.mjs/)
-  assert.equal(pkg.version, '1.90.1')
+  assert.equal(pkg.version, '1.90.2')
 })

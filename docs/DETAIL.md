@@ -3,7 +3,11 @@
 > 一个 DSH 插件，把本机的 **8 个 CLI agent** 收进同一个界面：统一对话、统一终端、统一放行、统一续飞。
 > 它**不自研 agent 能力** —— 只做接入与呈现。你配的仍然是各家 CLI 自己的模型与权限。
 
-版本：`1.90.1`（UI 迭代号 `v93`）。
+版本：`1.90.2`（UI 迭代号 `v93`）。
+
+## 1.90.2 更新：环境声明（DSH ≥ 0.4.0-rc.2）
+
+- 仅更新对 DSH 的最低要求与验证版本：`package.json` / `package-lock.json` 的 `engines.dsh` 由 `>=0.4.0-rc.1` 改为 `>=0.4.0-rc.2`，README 与测试断言同步。业务功能、界面与 1.90.1 完全一致（UI 迭代号仍 `v93`）。
 
 ## 1.90.1 更新：明亮主题适配（UI 迭代号 v93）
 
@@ -191,7 +195,7 @@
 **放行**
 - **审批卡片**：claude 走自建 MCP 的 `--permission-prompt-tool`，电脑端卡片带「允许一次 / 拒绝 / 全部允许」，点按钮直达 CLI；「全部允许」只放行当前 Claude 原生会话后续审批（进程内内存集合，新会话/重启/重载清空），同一轮里还挂着的其它审批也一并放行。socket 断开即拒、120 秒超时；Claude 进程以 `MCP_TOOL_TIMEOUT=135000` / `MCP_TIMEOUT=135000` 启动，保证等待超过默认 60 秒时仍能等到人工选择。审批 MCP 路由 `/dsh-ai-panel/mcp` 对 Claude CLI 的本机回环请求匿名开放（Claude 无法携带 DSH 的网页凭据），但只接受 `127.0.0.1` / `::1` / `::ffff:127.0.0.1` 来源（其它来源一律 403，缺失 socket 也拒绝），且 `tools/call` 需持有当轮随机 UUID 作为能力；`initialize` / `tools/list` 不暴露任何用户数据。`bypassPermissions`（全部放行）档下不挂这个审批 MCP，避免 Claude 报 approval_prompt not found。
 
-- **路由准入（1.87.2 起；当前要求 DSH ≥ 0.4.0-rc.1）**：插件声明 `engines.dsh >=0.4.0-rc.1`，并把 `webServer` 与 `connection` 一起作为宿主依赖。浏览器端的对话、终端、模型枢纽、飞书配置、产物读取/列表/打开等 28 条路由均显式 `auth: 'required'`，由 DSH 的 `webserver/authorize` 做 Host/Origin 检查与凭据认证（未认证本机请求返回 401 `Cache-Control: no-store`，不可信 Origin/Host 返回 403）。唯一例外是上段的本机 Claude 审批 MCP 回调，仍显式 `auth: 'anonymous'`：在 DSH 0.4.0-rc.1 上，该策略也要先经过 Connection 的来源检查，再由处理器的回环限制与当轮 UUID 能力守住。内置飞书回调走进程内 `runHeadlessChat → handleChat`，不发 HTTP，不读浏览器 Cookie；这是设计如此，不要为「统一鉴权」把它改成无凭证网络请求。
+- **路由准入（1.87.2 起；当前要求 DSH ≥ 0.4.0-rc.2）**：插件声明 `engines.dsh >=0.4.0-rc.2`，并把 `webServer` 与 `connection` 一起作为宿主依赖。浏览器端的对话、终端、模型枢纽、飞书配置、产物读取/列表/打开等 28 条路由均显式 `auth: 'required'`，由 DSH 的 `webserver/authorize` 做 Host/Origin 检查与凭据认证（未认证本机请求返回 401 `Cache-Control: no-store`，不可信 Origin/Host 返回 403）。唯一例外是上段的本机 Claude 审批 MCP 回调，仍显式 `auth: 'anonymous'`：在 DSH 0.4.0-rc.1 上，该策略也要先经过 Connection 的来源检查，再由处理器的回环限制与当轮 UUID 能力守住。内置飞书回调走进程内 `runHeadlessChat → handleChat`，不发 HTTP，不读浏览器 Cookie；这是设计如此，不要为「统一鉴权」把它改成无凭证网络请求。
 - 其余 CLI 按各自的口令给「完全放行」（pi `trust`、opencode `--auto`、其余 `full`），可在面板里切换。
 
 **终端**
@@ -230,7 +234,7 @@ npm i            # 装 node-pty / xterm / @xterm/addon-fit，以及飞书用的 
 
 1. **路径自发现（`discover.js`）**：**发布包里不写任何一台机器的路径**（内置默认全为空）。配置里写的路径在这台机器上不存在时，面板自己去 **PATH → npm 全局目录 → 常见安装位置** 找；工作目录不存在时回落到共享目录 / 面板进程目录 / 用户主目录，并在体检里如实标出「来源」。npm 的 `.cmd` shim 不能被现代 Node 直接 spawn，面板会解析出它真正运行的入口（`.exe` 直接跑，`.js` 用 Node 跑；终端页签一律用真 `node.exe`，mcode 因原生模块也必须用真 `node.exe`）。**只读探测，不写任何一家的内部配置。** 设 `autoDiscover: false` 可关掉；`extraSearchDirs` 可补自定义安装位置（按目录找可执行文件，按 npm 前缀找包内入口）。
 2. **随插件发三份技能到 `~/.dsh/skills/`**（DSH 的用户级技能目录，安装清单 `BUNDLED_SKILLS`）：
-- `pi-tower/SKILL.md`：主手册（v1.90.1）——自检、装/升八席 CLI、直连方式逐家配置与验证、新版模型枢纽总览/八席升级提示入口、旧文件备份与边界；跨技能入口把专项任务路由到后两份。
+- `pi-tower/SKILL.md`：主手册（v1.90.2）——自检、装/升八席 CLI、直连方式逐家配置与验证、新版模型枢纽总览/八席升级提示入口、旧文件备份与边界；跨技能入口把专项任务路由到后两份。
    - `pi-tower-model-hub/SKILL.md`：模型枢纽专项——apihub 从零装（Go 1.27+、默认 `~/.apihub`、127.0.0.1:3111）、启动与自启、`ai_panel_setup` 写网关地址/管理令牌路径、由用户亲手录入上游 API key、模型池/席位分配/应用同步、用量口径与故障表。
    - `pi-tower-feishu/SKILL.md`：内置飞书专项——五席范围、扫码创建/手动凭据、首次私聊白名单、同会话与两端边界、富文本分段与降级、Claude 三按钮审批卡/审批方式、旧机器人补权限、脱敏排障。
    启用时逐个写入，升级覆盖有变化的文件；停用插件时只删除仍与插件写入内容一致的文件（用户改过就留着），且只移除空目录。三份都随 `package.json.files` 的 `skills` 目录发布。

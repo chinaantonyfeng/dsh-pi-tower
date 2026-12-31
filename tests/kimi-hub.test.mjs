@@ -189,9 +189,9 @@ test('client.js：模型枢纽加入 Kimi Code（元数据/拓扑/文案/布局�
   assert.ok(css.includes('.hb-map-dot') && css.includes('var(--ap-ok)'), '拓扑在线点仍走薄荷绿正常态')
 })
 
-test('package 脚本包含 Kimi 枢纽回归，版本 1.90.1 / 徽标 v93', () => {
+test('package 脚本包含 Kimi 枢纽回归，版本 1.90.2 / 徽标 v93', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
   assert.match(pkg.scripts.test, /tests\/kimi-hub\.test\.mjs/)
-  assert.equal(pkg.version, '1.90.1')
+  assert.equal(pkg.version, '1.90.2')
   assert.ok(client.includes("'v93'"))
 })
